@@ -1,0 +1,98 @@
+name: Linux packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [arch, debian12, debian13, ubuntu24.04, ubuntu26.04, fedora44, void]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: ./packaging/build.sh "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-${{ matrix.target }}
+          path: |
+            _build/packages/${{ matrix.target }}/*.pkg.tar.zst
+            _build/packages/${{ matrix.target }}/*.deb
+            _build/packages/${{ matrix.target }}/*.rpm
+            _build/packages/${{ matrix.target }}/*.xbps
+          if-no-files-found: error
+          compression-level: 0
+
+  nix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - run: ./packaging/nix/export.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-nix
+          path: _build/packages/nix/
+          if-no-files-found: error
+          compression-level: 0
+
+  bundle:
+    needs: [native, nix]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*
+          path: _build/download
+      - name: Verify the complete set and checksum the assets
+        run: |
+          mkdir -p _build/packages
+          for dir in _build/download/pkg-*; do
+            mv "$dir" "_build/packages/${dir##*/pkg-}"
+          done
+          ./packaging/collect.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: _build/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: release
+      - name: Create a draft for the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release
+          sha256sum --check SHA256SUMS
+          test "$(cat SOURCE_COMMIT)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --title "FPC A921 $GITHUB_REF_NAME" \
+            --notes "Linux x86_64 · FPC 10a5:a921 · [English](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md) · [Русский](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.ru.md). Check SHA256SUMS before installing. Tested on HONOR DRA-XX with Arch Linux. Other packages are CI builds."

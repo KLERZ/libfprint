@@ -1,95 +1,146 @@
-# libfprint для FPC A921 на Linux
+# libfprint for FPC A921
 
-Драйвер сканера отпечатков **Fingerprint Cards `10a5:a921`** для работы с
-`fprintd`. На HONOR DRA-XX под Arch Linux проверены чтение отпечатка и
-сравнение с шаблоном. Windows, Wine и DLL производителя для работы не нужны.
+**English** · [Русский](README.ru.md) · [Releases](https://github.com/KLERZ/libfprint/releases) · [Builds](https://github.com/KLERZ/libfprint/actions/workflows/release.yml)
 
-Этот форк унаследовал [драйвер FPC A921](libfprint/drivers/fpc_a921.c)
-из [vasilews/libfprint, ревизия `35af2e2`](https://github.com/vasilews/libfprint/tree/35af2e2e5db1c86e2d6b2a06b36046b5e0ddfcad).
-Исходный проект библиотеки — [libfprint на freedesktop.org](https://gitlab.freedesktop.org/libfprint/libfprint).
+Use the **Fingerprint Cards `10a5:a921`** reader on Linux with `fprintd`.
+The driver establishes TLS with the sensor and uses OpenCV to compare fingerprints
+on the host. It runs without Windows, Wine or vendor DLLs.
 
-## Что добавлено в этом форке
+This fork builds on the [A921 driver](libfprint/drivers/fpc_a921.c) from
+[vasilews/libfprint at 35af2e2](https://github.com/vasilews/libfprint/tree/35af2e2e5db1c86e2d6b2a06b36046b5e0ddfcad).
+The original library is [libfprint](https://gitlab.freedesktop.org/libfprint/libfprint).
+Changes here include packaging, OpenCV 5 detection alongside OpenCV 4,
+an in-memory verification tool and a [matcher test](tests/test-a921-match.c).
+The driver checks session ID generation and omits session IDs and outgoing
+USB payloads from its debug messages.
 
-- [Сборка пакета Arch Linux](packaging/arch/PKGBUILD) для установки и удаления через pacman.
-- Поддержка OpenCV 5 с сохранением сборки через OpenCV 4.
-- [Утилита проверки](examples/a921-check.c) для тестирования TLS и сравнения отпечатка
-  до установки библиотеки в систему. Шаблон остаётся в памяти процесса.
-- Проверка генерации идентификатора сеанса. Драйвер больше не выводит этот
-  идентификатор и байты исходящих USB-пакетов в свой отладочный журнал.
-- [Модульный тест сравнения](tests/test-a921-match.c) на синтетической текстуре.
+## Check your reader
 
-## Совместимость
+```bash
+lsusb -d 10a5:a921
+```
 
-| Параметр | Проверенная конфигурация |
+If there is no output, run `lsusb` to check the actual USB ID. The command
+is part of `usbutils`. Other IDs and firmware revisions have not been tested here.
+
+| Hardware test | Configuration |
 | --- | --- |
-| Ноутбук | HONOR DRA-XX |
-| USB VID:PID | `10a5:a921` |
-| Сенсор | Семейство FPC1260, HWID `0x0331` |
-| Прошивка | `024.26.0.39` |
-| Система | Arch Linux, x86_64 |
-| Библиотеки | libfprint 1.94.9, OpenCV 5.1.0, OpenSSL 4.1.1 |
-| Служба | fprintd 1.94.5 |
+| Laptop | HONOR DRA-XX, Arch Linux x86_64 |
+| Sensor | FPC1260 family, HWID `0x0331`, firmware `024.26.0.39` |
+| Software | libfprint 1.94.9, OpenCV 5.1.0, OpenSSL 4.1.1, fprintd 1.94.5 |
+| Observed | TLS, ten enrollment scans, a matching scan and a rejected scan |
 
-Проверьте USB ID командой `lsusb -d 10a5:a921`. В Arch Linux утилита
-входит в пакет `usbutils`. При пустом выводе сначала уточните модель
-сканера через `lsusb`. Устройства с другими USB ID здесь не проверялись.
+Only Arch Linux has been tested on this reader. The package checks for
+other distributions run without a fingerprint reader.
 
-## Быстрый старт на Arch Linux
+## Install a release
 
-Склонируйте [KLERZ/libfprint](https://github.com/KLERZ/libfprint) и перейдите
-в корень проекта. Если у вас уже есть клон, откройте каталог с
-`meson.build` и `check-a921.sh`.
+Download the file for **your distribution and version** from
+[Releases](https://github.com/KLERZ/libfprint/releases) together with
+`SHA256SUMS`. The table lists build targets. A file is available only
+when attached to a published release. All binaries target x86_64.
+
+| System | File in the release | Installation |
+| --- | --- | --- |
+| Arch Linux | `*.pkg.tar.zst` | [pacman](#arch-linux) |
+| Debian 12 / 13 | `*+debian12_amd64.deb` or `*+debian13_amd64.deb` | [APT](#debian-ubuntu-and-fedora) |
+| Ubuntu 24.04 / 26.04 | `*+ubuntu24.04_amd64.deb` or `*+ubuntu26.04_amd64.deb` | [APT](#debian-ubuntu-and-fedora) |
+| Fedora 44 | `*.fc44.x86_64.rpm` | [DNF](#debian-ubuntu-and-fedora) |
+| Void Linux, glibc | `*.x86_64.xbps` | [XBPS](#void-linux) |
+| Nix / NixOS | `*.nix-export.zst` and `*-source.tar.gz` | [Nix](#nix-and-nixos) |
+| Other Linux systems | `*-source.tar.gz` | [Build from source](#build-from-source) |
+
+Use a separate download directory for each release. Run the following
+command there. Check that **each file you intend to use** is listed as
+`OK`. Checksums detect damaged downloads. Only install packages from a
+source you trust.
 
 ```bash
-git clone https://github.com/KLERZ/libfprint.git libfprint-a921
-cd libfprint-a921
+sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-### 1. Проверка без системной установки
+### Arch Linux
 
-Этот шаг можно пропустить, если вы сразу хотите установить пакет.
-Для локальной проверки соберите библиотеку только с драйвером A921.
-
-```bash
-sudo pacman -S --needed base-devel meson ninja glib2-devel libgusb opencv openssl acl
-meson setup _build/a921 -Ddrivers=fpc_a921 -Ddoc=false -Dintrospection=false -Dinstalled-tests=false
-meson compile -C _build/a921
-meson test -C _build/a921 --suite unit-tests
-```
-
-Запускайте скрипт от обычного пользователя. Для временного доступа к
-USB-устройству он может запросить пароль через `sudo`. При открытии
-драйвер сбрасывает USB-устройство и передаёт ему сеансовый ключ.
+The [Arch package](packaging/arch/PKGBUILD) replaces the system `libfprint`
+with this fork's default driver set. Review the pacman transaction.
 
 ```bash
-./check-a921.sh --verify
-```
-
-Приложите один палец десять раз. Между касаниями полностью убирайте его
-и немного меняйте положение. После `Enroll OK` приложите тот же палец ещё
-раз. При успехе появятся `Verify MATCH` и `CLOSE OK`. Для проверки только
-TLS без касания используйте `./check-a921.sh --open`.
-
-### 2. Установка через pacman
-
-Пакет `libfprint-fpc-a921-local` **заменяет системную libfprint** и включает
-стандартный набор драйверов этого форка. Проверьте [PKGBUILD](packaging/arch/PKGBUILD)
-и предложенные pacman изменения. Выполняйте `makepkg` от обычного пользователя.
-
-```bash
-sudo pacman -S --needed base-devel
-mkdir -p _build/arch
-cp packaging/arch/PKGBUILD _build/arch/
-(cd _build/arch && makepkg --syncdeps --install)
+sudo pacman -U ./libfprint-fpc-a921-local-*.pkg.tar.zst
 sudo pacman -S --needed fprintd
 sudo systemctl restart fprintd.service
 ```
 
-### 3. Регистрация и проверка через fprintd
+To switch back, run `sudo pacman -S libfprint` and restart the service.
+The local package may need a rebuild after an OpenCV or OpenSSL ABI change.
 
-Запустите команды **без sudo**. По умолчанию `fprintd-enroll` регистрирует
-правый указательный палец. На этом этапе [fprintd](https://man.archlinux.org/man/fprintd.1)
-сохраняет шаблон для текущего пользователя в `/var/lib/fprint/`.
+### Debian, Ubuntu and Fedora
+
+These packages install a private library and a systemd drop-in for
+`fprintd.service`. Other applications keep using the distribution library.
+The service uses this fork's driver set, which may affect other readers.
+Run **one** installation command.
+
+```bash
+# Debian or Ubuntu
+sudo apt install ./libfprint-fpc-a921_*_amd64.deb
+```
+
+```bash
+# Fedora
+sudo dnf install ./libfprint-fpc-a921-*.fc44.x86_64.rpm
+```
+
+After installing or removing the package, reload systemd and restart
+the service. To remove it, use `sudo apt remove libfprint-fpc-a921`
+or `sudo dnf remove libfprint-fpc-a921`.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart fprintd.service
+```
+
+### Void Linux
+
+Use the glibc variant only. This package replaces Void's `libfprint`.
+Build a local index in an empty directory containing just the downloaded
+XBPS package. Install `fprintd` first and review the proposed transaction.
+
+```bash
+sudo xbps-install -S fprintd
+xbps-rindex -a "$PWD"/libfprint-*.x86_64.xbps
+sudo xbps-install -R "$PWD" libfprint
+```
+
+Allow any running `fprintd` process to exit before testing. To return to
+the repository version, run `sudo xbps-install -Sf libfprint` without
+the local repository. A distribution update can replace the custom build.
+
+### Nix and NixOS
+
+The [flake](flake.nix) exports `libfprint`, a matching `fprintd` and a NixOS
+module. For the prebuilt version, use the matching source archive, which
+includes the build's `flake.lock`. Importing a complete store closure
+requires trust in its publisher. Skip the first command for a source build.
+
+```bash
+zstd -dc libfprint-a921-*-x86_64-linux.nix-export.zst | sudo nix-store --import
+tar -xzf libfprint-a921-*-source.tar.gz
+cd libfprint-a921-1.94.9.1
+nix build .#fprintd
+```
+
+For a flake-based NixOS configuration, add this source as an input named
+`a921` and include `a921.nixosModules.default` in the system's modules.
+The module selects the service package. It leaves service activation and
+PAM policy to your configuration. Review your NixOS authentication settings
+before enabling `services.fprintd`. Remove the module and rebuild to revert.
+
+## Enroll and verify
+
+Run these commands as your normal user. [fprintd](https://man.archlinux.org/man/fprintd.1)
+stores the template in `/var/lib/fprint/` by default. The default enrollment
+finger is the right index finger. Lift the finger fully between scans and
+vary its position slightly.
 
 ```bash
 fprintd-enroll
@@ -97,33 +148,49 @@ fprintd-list "$USER"
 fprintd-verify
 ```
 
-Повторите `fprintd-verify` с незарегистрированным пальцем. Смотрите на
-[статус проверки](https://fprint.freedesktop.org/fprintd-dev/Device.html).
-
-| Результат | Значение |
-| --- | --- |
-| `verify-match` | Отпечаток совпал с зарегистрированным |
-| `verify-no-match` | Сканер прочитал палец, совпадения нет |
-| `(done)` | Проверка завершена при любом из этих двух результатов |
+Repeat `fprintd-verify` with an unenrolled finger. In the
+[verification result](https://fprint.freedesktop.org/fprintd-dev/Device.html),
+`verify-match` means a match and `verify-no-match` means rejection.
+`(done)` means the check ended in either case.
 
 > [!IMPORTANT]
-> Проверка на одном устройстве не даёт оценки частоты ложных совпадений.
-> Если незарегистрированный палец получает `verify-match`, не используйте
-> этот драйвер для входа в систему или `sudo`. Инструкция не меняет PAM.
-> Сохраните возможность входа по паролю.
+> A single hardware test does not measure false acceptance rates.
+> If an unenrolled finger returns `verify-match`, keep fingerprint login
+> and fingerprint authorization for sudo disabled. Retain password access.
 
-## Поддержка
+## Build from source
 
-- [Диагностика, пересборка и возврат к штатной библиотеке](A921-ARCH.md)
-- [Инструкция исходного форка для Ubuntu 22.04](https://github.com/vasilews/libfprint/blob/35af2e2e5db1c86e2d6b2a06b36046b5e0ddfcad/README.md)
-  — сборку на Ubuntu здесь не проверяли.
-- [Документация проекта fprint](https://fprint.freedesktop.org/)
+Clone the project or use the extracted source archive. Install Meson,
+Ninja, pkg-config, C and C++ compilers and the development files for GLib,
+GUsb, OpenSSL 3+ and OpenCV 4 or 5. The [build scripts](packaging/native.sh)
+list distribution-specific dependencies.
 
-Для отчёта об ошибке укажите дистрибутив, USB ID, версию прошивки, команду
-и текст ошибки. Не прикладывайте изображения пальцев, шаблоны, ключи или
-дампы USB-трафика.
+```bash
+git clone https://github.com/KLERZ/libfprint.git libfprint-a921
+cd libfprint-a921
+```
 
-## Лицензия
+For a local test without installing the library or storing an enrolled print,
+run the following commands at the project root.
 
-[GNU LGPL 2.1 или более поздняя версия](COPYING). Список авторов
-исходного проекта приведён в [AUTHORS](AUTHORS).
+```bash
+meson setup _build/a921 -Ddrivers=fpc_a921 -Ddoc=false -Dintrospection=false -Dinstalled-tests=false
+meson compile -C _build/a921
+meson test -C _build/a921 --suite unit-tests
+./check-a921.sh --verify
+```
+
+Run the script without sudo. It can request temporary USB access with
+`sudo setfacl` from the `acl` package. Opening the reader performs a USB
+reset and sends a session key. Use `--open` for TLS alone. With `--verify`,
+touch ten times with one finger, then once more after `Enroll OK`.
+The expected final messages are `Verify MATCH` and `CLOSE OK`.
+
+## Packaging and support
+
+See the [release guide](packaging/README.md) for native builds and GitHub
+Actions. Include the distribution, USB ID, firmware, command and error
+text in [issues](https://github.com/KLERZ/libfprint/issues). Do not share
+fingerprint images, templates, keys or USB captures.
+
+[GNU LGPL 2.1 or later](COPYING) · [Authors](AUTHORS) · [fprint documentation](https://fprint.freedesktop.org/)

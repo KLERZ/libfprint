@@ -1,6 +1,6 @@
 # Local build of this checkout. Run makepkg from packaging/arch or _build/arch.
 pkgname=libfprint-fpc-a921-local
-pkgver=1.94.9.r1844.g35af2e2
+pkgver=1.94.9.1
 pkgrel=1
 pkgdesc='libfprint with the FPC A921 driver and no driver payload logging'
 arch=(x86_64)
