@@ -304,21 +304,6 @@ static void fpc_dev_cancel(FpDevice *device);
 /* ============== Вспомогательные функции ============== */
 
 static void
-fpc_log_hex(FpiDeviceFpcA921 *self, const gchar *prefix,
-            const guint8 *data, gsize len)
-{
-  g_autoptr(GString) hex = g_string_new(NULL);
-  gsize max_len = MIN(len, 32);
-
-  for (gsize i = 0; i < max_len; i++)
-    g_string_append_printf(hex, "%02X ", data[i]);
-  if (len > max_len)
-    g_string_append_printf(hex, "... (+%zu)", len - max_len);
-
-  fpc_dbg(self, "%s[%zu]: %s", prefix, len, hex->str);
-}
-
-static void
 fpc_set_state(FpiDeviceFpcA921 *self, FpcState new_state)
 {
   if (self->state != new_state)
@@ -773,9 +758,6 @@ fpc_send_ctrl_cmd(FpiDeviceFpcA921 *self, guint8 request,
 
   fpc_dbg(self, "CTRL OUT: req=0x%02X val=0x%04X idx=0x%04X len=%zu",
           request, value, index, len);
-
-  if (data != NULL && len > 0)
-    fpc_log_hex(self, "TX", data, len);
 
   transfer = fpi_usb_transfer_new(FP_DEVICE(self));
   transfer->short_is_error = TRUE;
@@ -1369,8 +1351,13 @@ fpc_ssm_run_state(FpiDeviceFpcA921 *self)
   {
     /* ===== 1. Инициализация сессии и ключей ===== */
     case FPC_STATE_INIT_SEND_SESSION:
-      RAND_bytes(self->session_id, sizeof(self->session_id));
-      fpc_log_hex(self, "Session ID", self->session_id, sizeof(self->session_id));
+      if (RAND_bytes(self->session_id, sizeof(self->session_id)) != 1)
+      {
+        fpc_complete_with_error(self,
+                                g_error_new_literal(FP_DEVICE_ERROR, FP_DEVICE_ERROR_GENERAL,
+                                                    "Failed to generate session ID"));
+        return;
+      }
       fpc_send_ctrl_cmd(self, CMD_INIT, 0x0001, 0,
                         self->session_id, sizeof(self->session_id),
                         fpc_ctrl_cmd_cb);

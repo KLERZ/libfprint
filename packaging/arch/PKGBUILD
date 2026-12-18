@@ -1,0 +1,31 @@
+# Local build of this checkout. Run makepkg from packaging/arch or _build/arch.
+pkgname=libfprint-fpc-a921-local
+pkgver=1.94.9.r1844.g35af2e2
+pkgrel=1
+pkgdesc='libfprint with the FPC A921 driver and no driver payload logging'
+arch=(x86_64)
+url='https://github.com/KLERZ/libfprint'
+license=('LGPL-2.1-or-later')
+depends=(glib2 glibc libgcc libstdc++ libgudev libgusb opencv openssl pixman)
+makedepends=(glib2-devel meson ninja systemd)
+optdepends=('fprintd: fingerprint enrollment and verification over D-Bus')
+provides=("libfprint=$pkgver" 'libfprint-2.so=2-64')
+conflicts=(libfprint)
+options=(!debug !lto)
+
+build() {
+    meson setup build "$startdir/../.." --prefix=/usr --libdir=lib \
+        --buildtype=plain --wrap-mode=nodownload -Ddrivers=default \
+        -Ddoc=false -Dintrospection=false -Dinstalled-tests=false
+    meson compile -C build -j 6
+}
+
+check() {
+    meson test -C build --suite unit-tests --print-errorlogs
+    grep -qi 'usb:v10a5pa921' build/libfprint/org.freedesktop.libfprint.metainfo.xml
+}
+
+package() {
+    meson install -C build --no-rebuild --destdir "$pkgdir"
+    install -Dm644 "$startdir/../../COPYING" "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+}

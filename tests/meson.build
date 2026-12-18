@@ -258,6 +258,10 @@ unit_tests = [
     'fpi-assembling',
 ]
 
+if 'fpc_a921' in drivers
+    unit_tests += ['a921-match']
+endif
+
 if 'virtual_image' in drivers
     unit_tests += [
         'fp-context',

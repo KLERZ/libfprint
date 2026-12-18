@@ -1,231 +1,129 @@
-# libfprint с поддержкой FPC A921
+# libfprint для FPC A921 на Linux
 
-Форк [libfprint](https://gitlab.freedesktop.org/libfprint/libfprint) с добавлением драйвера для сканера отпечатков пальцев **FPC A921** (USB VID:PID `10A5:A921`).
+Драйвер сканера отпечатков **Fingerprint Cards `10a5:a921`** для работы с
+`fprintd`. На HONOR DRA-XX под Arch Linux проверены чтение отпечатка и
+сравнение с шаблоном. Windows, Wine и DLL производителя для работы не нужны.
 
----
+Этот форк унаследовал [драйвер FPC A921](libfprint/drivers/fpc_a921.c)
+из [vasilews/libfprint, ревизия `35af2e2`](https://github.com/vasilews/libfprint/tree/35af2e2e5db1c86e2d6b2a06b36046b5e0ddfcad).
+Исходный проект библиотеки — [libfprint на freedesktop.org](https://gitlab.freedesktop.org/libfprint/libfprint).
 
-## Проверка устройства
+## Что добавлено в этом форке
 
-Убедитесь, что ваш сканер подключён и определяется системой:
+- [Сборка пакета Arch Linux](packaging/arch/PKGBUILD) для установки и удаления через pacman.
+- Поддержка OpenCV 5 с сохранением сборки через OpenCV 4.
+- [Утилита проверки](examples/a921-check.c) для тестирования TLS и сравнения отпечатка
+  до установки библиотеки в систему. Шаблон остаётся в памяти процесса.
+- Проверка генерации идентификатора сеанса. Драйвер больше не выводит этот
+  идентификатор и байты исходящих USB-пакетов в свой отладочный журнал.
+- [Модульный тест сравнения](tests/test-a921-match.c) на синтетической текстуре.
 
-```bash
-lsusb | grep -i 10a5:a921
-```
+## Совместимость
 
-Если устройство найдено, вы увидите строку с `10a5:a921`. Если вывод пустой — устройство не подключено или не распознаётся.
+| Параметр | Проверенная конфигурация |
+| --- | --- |
+| Ноутбук | HONOR DRA-XX |
+| USB VID:PID | `10a5:a921` |
+| Сенсор | Семейство FPC1260, HWID `0x0331` |
+| Прошивка | `024.26.0.39` |
+| Система | Arch Linux, x86_64 |
+| Библиотеки | libfprint 1.94.9, OpenCV 5.1.0, OpenSSL 4.1.1 |
+| Служба | fprintd 1.94.5 |
 
----
+Проверьте USB ID командой `lsusb -d 10a5:a921`. В Arch Linux утилита
+входит в пакет `usbutils`. При пустом выводе сначала уточните модель
+сканера через `lsusb`. Устройства с другими USB ID здесь не проверялись.
 
-## Установка
+## Быстрый старт на Arch Linux
 
-### Ubuntu 22.04
-
-#### Шаг 1: Установка зависимостей
-
-```bash
-sudo apt-get update
-sudo apt-get install \
-    python3 \
-    ninja-build \
-    meson \
-    git \
-    build-essential \
-    pkg-config \
-    cmake \
-    libglib2.0-dev \
-    libgusb-dev \
-    libcairo2-dev \
-    libgirepository1.0-dev \
-    libssl-dev \
-    libgudev-1.0-dev \
-    libopencv-dev \
-    gtk-doc-tools \
-    fprintd \
-    libpam-fprintd
-```
-
-#### Шаг 2: Проверка текущего состояния
-
-После установки fprintd в системе должна быть установлена стандартная libfprint:
+Склонируйте [KLERZ/libfprint](https://github.com/KLERZ/libfprint) и перейдите
+в корень проекта. Если у вас уже есть клон, откройте каталог с
+`meson.build` и `check-a921.sh`.
 
 ```bash
-ldconfig -p | grep libfprint
+git clone https://github.com/KLERZ/libfprint.git libfprint-a921
+cd libfprint-a921
 ```
 
-Ожидаемый вывод:
-```
-libfprint-2.so.2 (libc6,x86-64) => /lib/x86_64-linux-gnu/libfprint-2.so.2
-```
+### 1. Проверка без системной установки
 
-#### Шаг 3: Клонирование и сборка
+Этот шаг можно пропустить, если вы сразу хотите установить пакет.
+Для локальной проверки соберите библиотеку только с драйвером A921.
 
 ```bash
-git clone https://github.com/vasilews/libfprint.git
-cd libfprint
-
-meson setup build --prefix=/usr/local --libdir=/usr/local/lib/x86_64-linux-gnu
-meson compile -C build
-sudo meson install -C build
+sudo pacman -S --needed base-devel meson ninja glib2-devel libgusb opencv openssl acl
+meson setup _build/a921 -Ddrivers=fpc_a921 -Ddoc=false -Dintrospection=false -Dinstalled-tests=false
+meson compile -C _build/a921
+meson test -C _build/a921 --suite unit-tests
 ```
 
-**Пояснение параметров сборки:**
-- `--prefix=/usr/local` — устанавливает библиотеку в `/usr/local`, не затрагивая системные файлы
-- `--libdir=/usr/local/lib/x86_64-linux-gnu` — указывает правильный путь для библиотек на 64-битной системе
-
-> ⚠️ **Не используйте** `--prefix=/usr` — это перезапишет системную библиотеку, и при обновлении системы возникнут конфликты.
-
-#### Шаг 4: Настройка приоритета библиотеки (Пропустите создание 00-local.conf, если приоритет настроен `grep "/usr/local/lib/x86_64-linux-gnu" /etc/ld.so.conf.d/*`)
-
-Чтобы система использовала собранную библиотеку вместо системной:
+Запускайте скрипт от обычного пользователя. Для временного доступа к
+USB-устройству он может запросить пароль через `sudo`. При открытии
+драйвер сбрасывает USB-устройство и передаёт ему сеансовый ключ.
 
 ```bash
-echo "/usr/local/lib/x86_64-linux-gnu" | sudo tee /etc/ld.so.conf.d/00-local.conf
-sudo ldconfig
+./check-a921.sh --verify
 ```
 
-#### Шаг 5: Проверка установки
+Приложите один палец десять раз. Между касаниями полностью убирайте его
+и немного меняйте положение. После `Enroll OK` приложите тот же палец ещё
+раз. При успехе появятся `Verify MATCH` и `CLOSE OK`. Для проверки только
+TLS без касания используйте `./check-a921.sh --open`.
 
-Убедитесь, что собранная библиотека имеет приоритет:
+### 2. Установка через pacman
+
+Пакет `libfprint-fpc-a921-local` **заменяет системную libfprint** и включает
+стандартный набор драйверов этого форка. Проверьте [PKGBUILD](packaging/arch/PKGBUILD)
+и предложенные pacman изменения. Выполняйте `makepkg` от обычного пользователя.
 
 ```bash
-ldconfig -p | grep libfprint
-```
-
-Ожидаемый вывод (ваша версия должна быть **первой**):
-```
-libfprint-2.so.2 (libc6,x86-64) => /usr/local/lib/x86_64-linux-gnu/libfprint-2.so.2
-libfprint-2.so.2 (libc6,x86-64) => /lib/x86_64-linux-gnu/libfprint-2.so.2
-libfprint-2.so (libc6,x86-64) => /usr/local/lib/x86_64-linux-gnu/libfprint-2.so
-```
-
-Проверьте, что fprintd использует правильную библиотеку:
-
-```bash
-sudo ldd /usr/libexec/fprintd | grep libfprint
-```
-
-Ожидаемый вывод:
-```
-libfprint-2.so.2 => /usr/local/lib/x86_64-linux-gnu/libfprint-2.so.2
-```
-
-#### Шаг 6: Перезапуск сервиса и регистрация отпечатка
-
-```bash
-sudo systemctl restart fprintd.service
-fprintd-enroll $USER
-```
-
----
-
-### Arch Linux
-
-#### Шаг 1: Установка зависимостей
-
-```bash
-sudo pacman -Syu \
-    base-devel \
-    meson \
-    ninja \
-    cmake \
-    git \
-    libgusb \
-    openssl \
-    gtk-doc \
-    pixman \
-    nss \
-    gobject-introspection \
-    glib2-devel \
-    opencv \
-    hdf5 \
-    vtk \
-    fprintd
-```
-
-#### Шаг 2: Сборка и установка
-
-```bash
-git clone https://github.com/vasilews/libfprint.git
-cd libfprint
-
-meson setup build --prefix=/usr/local
-meson compile -C build
-sudo meson install -C build
-```
-
-#### Шаг 3: Настройка и проверка
-```bash
-echo "/usr/local/lib" | sudo tee /etc/ld.so.conf.d/00-local.conf
-sudo ldconfig
-sudo systemctl restart fprintd.service
-fprintd-enroll $USER
-```
-
----
-
-## Использование
-
-```bash
-# Регистрация отпечатка
-fprintd-enroll $USER
-
-# Проверка отпечатка
-fprintd-verify $USER
-
-# Список зарегистрированных отпечатков
-fprintd-list $USER
-
-# Удаление отпечатков
-fprintd-delete $USER
-```
-
----
-
-## Откат изменений
-
-Если нужно вернуть систему к исходному состоянию:
-
-```bash
-# Удалите собранную библиотеку
-cd libfprint/build
-sudo ninja uninstall
-
-# Удалите конфигурацию приоритета 
-sudo rm /etc/ld.so.conf.d/00-local.conf # Arch Linux
-sudo ldconfig
-
-# Переустановите системную версию
-sudo apt install --reinstall libfprint-2-2  # Ubuntu/Debian
-# или
-sudo pacman -S libfprint                     # Arch Linux
-
-# Перезапустите сервис
+sudo pacman -S --needed base-devel
+mkdir -p _build/arch
+cp packaging/arch/PKGBUILD _build/arch/
+(cd _build/arch && makepkg --syncdeps --install)
+sudo pacman -S --needed fprintd
 sudo systemctl restart fprintd.service
 ```
 
----
+### 3. Регистрация и проверка через fprintd
 
-## Решение проблем
-
-### Ошибка "pam_fprintd.so: cannot open shared object file"
-
-```bash
-sudo apt install --reinstall libpam-fprintd
-```
-
-### Проверка логов
+Запустите команды **без sudo**. По умолчанию `fprintd-enroll` регистрирует
+правый указательный палец. На этом этапе [fprintd](https://man.archlinux.org/man/fprintd.1)
+сохраняет шаблон для текущего пользователя в `/var/lib/fprint/`.
 
 ```bash
-sudo journalctl -u fprintd.service -f
+fprintd-enroll
+fprintd-list "$USER"
+fprintd-verify
 ```
 
----
+Повторите `fprintd-verify` с незарегистрированным пальцем. Смотрите на
+[статус проверки](https://fprint.freedesktop.org/fprintd-dev/Device.html).
+
+| Результат | Значение |
+| --- | --- |
+| `verify-match` | Отпечаток совпал с зарегистрированным |
+| `verify-no-match` | Сканер прочитал палец, совпадения нет |
+| `(done)` | Проверка завершена при любом из этих двух результатов |
+
+> [!IMPORTANT]
+> Проверка на одном устройстве не даёт оценки частоты ложных совпадений.
+> Если незарегистрированный палец получает `verify-match`, не используйте
+> этот драйвер для входа в систему или `sudo`. Инструкция не меняет PAM.
+> Сохраните возможность входа по паролю.
+
+## Поддержка
+
+- [Диагностика, пересборка и возврат к штатной библиотеке](A921-ARCH.md)
+- [Инструкция исходного форка для Ubuntu 22.04](https://github.com/vasilews/libfprint/blob/35af2e2e5db1c86e2d6b2a06b36046b5e0ddfcad/README.md)
+  — сборку на Ubuntu здесь не проверяли.
+- [Документация проекта fprint](https://fprint.freedesktop.org/)
+
+Для отчёта об ошибке укажите дистрибутив, USB ID, версию прошивки, команду
+и текст ошибки. Не прикладывайте изображения пальцев, шаблоны, ключи или
+дампы USB-трафика.
 
 ## Лицензия
 
-LGPL-2.1 — см. файл [COPYING](COPYING)
-
-## Оригинальный проект
-
-- Репозиторий: https://gitlab.freedesktop.org/libfprint/libfprint
-- Документация: https://fprint.freedesktop.org/
+[GNU LGPL 2.1 или более поздняя версия](COPYING). Список авторов
+исходного проекта приведён в [AUTHORS](AUTHORS).

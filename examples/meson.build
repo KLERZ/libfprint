@@ -23,6 +23,10 @@ executable('cpp-test',
     dependencies: libfprint_dep,
 )
 
+if 'fpc_a921' in drivers
+    executable('a921-check', 'a921-check.c', dependencies: libfprint_dep)
+endif
+
 if installed_tests
     install_subdir('prints',
         install_dir: installed_tests_testdir)

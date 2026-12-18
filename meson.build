@@ -279,6 +279,9 @@ foreach i : driver_helpers
     elif i == 'opencv'
         opencv_dep = dependency('opencv4', required: false)
         if not opencv_dep.found()
+            opencv_dep = dependency('opencv5', required: false)
+        endif
+        if not opencv_dep.found()
             error('OpenCV is required for @0@ and possibly others'.format(driver))
         endif
 
