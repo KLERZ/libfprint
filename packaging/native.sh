@@ -36,8 +36,11 @@ case "$target" in
             opencv-devel openssl-devel pixman-devel cairo-devel fprintd
         ;;
     void)
-        xbps-install -y base-devel meson ninja pkg-config glib-devel libgusb-devel \
-            libgudev-devel libopencv-devel openssl-devel pixman-devel cairo-devel fprintd
+        # gobject-2.0 requires libffi.pc when resolving gio-unix-2.0.
+        xbps-install -y base-devel meson ninja pkg-config glib-devel libffi-devel \
+            libgusb-devel libgudev-devel libopencv-devel openssl-devel pixman-devel \
+            cairo-devel fprintd
+        pkg-config --print-errors --cflags gio-unix-2.0
         ;;
     *) exit 2 ;;
 esac
