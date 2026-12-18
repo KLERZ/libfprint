@@ -36,8 +36,6 @@ case "$target" in
             opencv-devel openssl-devel pixman-devel cairo-devel fprintd
         ;;
     void)
-        xbps-install -Syu xbps
-        xbps-install -yu
         xbps-install -y base-devel meson ninja pkg-config glib-devel libgusb-devel \
             libgudev-devel libopencv-devel openssl-devel pixman-devel cairo-devel fprintd
         ;;

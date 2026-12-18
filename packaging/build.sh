@@ -22,4 +22,12 @@ epoch=$(git log -1 --format=%ct)
 docker run --rm --platform linux/amd64 \
     -v "$source_dir:/src:ro" -v "$out:/out" \
     -e "SOURCE_DATE_EPOCH=$epoch" \
-    --entrypoint /bin/bash "$image" /src/packaging/native.sh "$1"
+    --entrypoint /bin/sh "$image" -ec '
+        # Void ships dash in the full image. Install Bash before parsing native.sh.
+        if [ "$1" = void ]; then
+            xbps-install -Syu xbps
+            xbps-install -yu
+            xbps-install -y bash
+        fi
+        exec /bin/bash /src/packaging/native.sh "$1"
+    ' sh "$1"
