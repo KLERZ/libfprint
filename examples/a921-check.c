@@ -6,6 +6,15 @@
 #include <stdlib.h>
 #include <sys/resource.h>
 
+/* Only show the aggregate score, without enabling USB debug logging. */
+static void
+print_score (const gchar *domain, GLogLevelFlags level, const gchar *message, gpointer data)
+{
+  const gchar *score = g_strstr_len (message, -1, "Verify best score:");
+  if (score)
+    g_print ("%s\n", score);
+}
+
 static gboolean
 cancel_check (gpointer data)
 {
@@ -23,7 +32,7 @@ progress (FpDevice *device, int done, FpPrint *print, gpointer data, GError *err
 }
 
 static gboolean
-verify_in_memory (FpDevice *device, GCancellable *cancel, GError **error)
+verify_in_memory (FpDevice *device, GCancellable *cancel, gboolean compare, GError **error)
 {
   g_autoptr(FpPrint) sample = g_object_ref_sink (fp_print_new (device));
   g_autoptr(FpPrint) enrolled = NULL;
@@ -33,6 +42,52 @@ verify_in_memory (FpDevice *device, GCancellable *cancel, GError **error)
   enrolled = fp_device_enroll_sync (device, sample, cancel, progress, NULL, error);
   if (!enrolled)
     return FALSE;
+  if (compare)
+    {
+      guint accepted = 0, rejected = 0;
+      g_autofree guchar *data = NULL;
+      gsize length = 0;
+
+      /* Exercise the same template format used by fprintd, entirely in memory. */
+      if (!fp_print_serialize (enrolled, &data, &length, error))
+        return FALSE;
+      g_clear_object (&enrolled);
+      enrolled = fp_print_deserialize (data, length, error);
+      if (!enrolled)
+        return FALSE;
+      g_clear_pointer (&data, g_free);
+
+      g_print ("Enroll OK. Lift your finger.\n");
+      for (guint i = 0; i < 6; i++)
+        {
+          gboolean same = i % 2 == 1;
+          const char *label = same ? "ENROLLED" : "OTHER";
+
+          for (guint attempt = 1; ; attempt++)
+            {
+              g_print ("Lift your finger and wait for the prompt.\n");
+              g_usleep (1500 * 1000);
+              if (g_cancellable_set_error_if_cancelled (cancel, error))
+                return FALSE;
+              g_print ("%u/6. Touch with the %s finger now.\n", i + 1, label);
+              if (fp_device_verify_sync (device, enrolled, cancel, NULL, NULL,
+                                         &match, NULL, error))
+                break;
+              if (!*error || (*error)->domain != FP_DEVICE_RETRY || attempt >= 5)
+                return FALSE;
+              g_print ("Retry (%s)\n", (*error)->message);
+              g_clear_error (error);
+            }
+          g_print ("%s finger: %s\n", label, match ? "MATCH" : "NO MATCH");
+          if (same && match)
+            accepted++;
+          if (!same && !match)
+            rejected++;
+        }
+      g_print ("Enrolled accepted %u/3, other rejected %u/3\n", accepted, rejected);
+      return accepted == 3 && rejected == 3;
+    }
+
   g_print ("Enroll OK. Lift your finger, then touch again to verify.\n");
   if (!fp_device_verify_sync (device, enrolled, cancel, NULL, NULL, &match, NULL, error))
     return FALSE;
@@ -49,13 +104,14 @@ main (int argc, char **argv)
   g_autoptr(GError) error = NULL;
   const struct rlimit no_core = { 0, 0 };
   gboolean verify = argc == 2 && g_str_equal (argv[1], "--verify");
+  gboolean compare = argc == 2 && g_str_equal (argv[1], "--compare");
   gboolean ok;
   guint interrupt, timeout;
   GPtrArray *devices;
 
-  if (argc != 1 && !verify && !(argc == 2 && g_str_equal (argv[1], "--open")))
+  if (argc != 1 && !verify && !compare && !(argc == 2 && g_str_equal (argv[1], "--open")))
     {
-      g_printerr ("Usage: %s [--open|--verify]\n", argv[0]);
+      g_printerr ("Usage: %s [--open|--verify|--compare]\n", argv[0]);
       return 2;
     }
 
@@ -63,6 +119,8 @@ main (int argc, char **argv)
     return EXIT_FAILURE;
   g_unsetenv ("FP_DEBUG_TRANSFER");
   g_setenv ("FP_DRIVERS_ALLOWLIST", "fpc_a921", TRUE);
+  if (compare)
+    g_log_set_handler ("libfprint-fpc_a921", G_LOG_LEVEL_DEBUG, print_score, NULL);
   context = fp_context_new ();
   devices = fp_context_get_devices (context);
   if (devices->len != 1)
@@ -89,10 +147,10 @@ main (int argc, char **argv)
       g_autoptr(GError) close_error = NULL;
 
       g_print ("OPEN OK (TLS established)\n");
-      if (verify)
+      if (verify || compare)
         {
           timeout = g_timeout_add_seconds (180, cancel_check, cancel);
-          ok = verify_in_memory (device, cancel, &error);
+          ok = verify_in_memory (device, cancel, compare, &error);
           g_source_remove (timeout);
         }
       if (!fp_device_close_sync (device, NULL, &close_error))

@@ -100,7 +100,6 @@
 
 /* --- Пороги сравнения (аналог img_class->score_threshold из SIGFM) --- */
 #define FPC_MIN_KEYPOINTS         15   /* мин. число признаков в снимке */
-#define FPC_DEFAULT_MATCH_THRESHOLD FPI_CUSTOM_MATCH_THRESHOLD
 
 /* --- Параметры TLS PSK и запечатывания ключа (Key Sealing) --- */
 #define SEAL_MAGIC            0x0DEC0DEDU
@@ -257,9 +256,6 @@ struct _FpiDeviceFpcA921
   gint       enroll_stage;
   guint8     last_sample[IMAGE_WIDTH * IMAGE_HEIGHT];
   gboolean   has_last_sample;
-
-  /* --- Пороги сравнения --- */
-  gint       score_threshold;
 };
 
 G_DEFINE_TYPE(FpiDeviceFpcA921, fpi_device_fpc_a921, FP_TYPE_DEVICE)
@@ -1807,9 +1803,9 @@ fpc_process_captured_image(FpiDeviceFpcA921 *self)
 
         fpi_custom_features_free(features);
         fpc_dbg(self, "Verify best score: %d (threshold: %d)",
-                score, self->score_threshold);
+                score, FPI_CUSTOM_MATCH_THRESHOLD);
 
-        FpiMatchResult result = (score >= self->score_threshold)
+        FpiMatchResult result = (score >= FPI_CUSTOM_MATCH_THRESHOLD)
           ? FPI_MATCH_SUCCESS : FPI_MATCH_FAIL;
 
         fpi_device_verify_report(device, result,
@@ -1871,10 +1867,10 @@ fpc_process_captured_image(FpiDeviceFpcA921 *self)
         }
 
         fpc_dbg(self, "Identify overall best score: %d (threshold: %d)",
-                best_score, self->score_threshold);
+                best_score, FPI_CUSTOM_MATCH_THRESHOLD);
         fpi_custom_features_free(features);
 
-        if (best_score >= self->score_threshold && match)
+        if (best_score >= FPI_CUSTOM_MATCH_THRESHOLD && match)
           fpi_device_identify_report(device, match, match, NULL);
         else
           fpi_device_identify_report(device, NULL, NULL, NULL);
@@ -1901,13 +1897,6 @@ fpc_dev_open(FpDevice *device)
 
   fpc_dbg(self, "Opening device");
   usb_dev = fpi_device_get_usb_device(device);
-
-  guint64 driver_data = fpi_device_get_driver_data(device);
-  if (driver_data > 0)
-  {
-    self->score_threshold = (gint)driver_data;
-    fpc_dbg(self, "Using match threshold %d (driver data)", self->score_threshold);
-  }
 
   if (!g_usb_device_reset(usb_dev, &error))
   {
@@ -2097,7 +2086,7 @@ fpc_dev_cancel(FpDevice *device)
 static void
 fpi_device_fpc_a921_init(FpiDeviceFpcA921 *self)
 {
-  self->score_threshold = FPC_DEFAULT_MATCH_THRESHOLD;
+  (void)self;
 }
 
 static void
@@ -2119,7 +2108,7 @@ fpi_device_fpc_a921_finalize(GObject *object)
 }
 
 static const FpIdEntry fpc_id_table[] = {
-  { .vid = FPC_VID, .pid = FPC_PID, .driver_data = 10 },
+  { .vid = FPC_VID, .pid = FPC_PID },
   { .vid = 0,       .pid = 0,       .driver_data = 0 },
 };
 

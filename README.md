@@ -14,6 +14,10 @@ an in-memory verification tool and a [matcher test](tests/test-a921-match.c).
 The driver checks session ID generation and omits session IDs and outgoing
 USB payloads from its debug messages.
 
+A921 now requires a feature to be the best match in both directions.
+The template format remains compatible. The in-memory check below lets you
+compare two fingers before updating your system.
+
 ## Check your reader
 
 ```bash
@@ -29,6 +33,11 @@ is part of `usbutils`. Other IDs and firmware revisions have not been tested her
 | Sensor | FPC1260 family, HWID `0x0331`, firmware `024.26.0.39` |
 | Software | libfprint 1.94.9, OpenCV 5.1.0, OpenSSL 4.1.1, fprintd 1.94.5 |
 | Observed | TLS, ten enrollment scans, a matching scan and a rejected scan |
+
+With reciprocal matching and a threshold of 12, one in-memory run accepted
+all three touches by the enrolled finger (22, 54, 19) and rejected all
+three touches by a different finger (0, 2, 0). This run used one reader
+and two fingers. It does not establish a false acceptance rate.
 
 Only Arch Linux has been tested on this reader. The package checks for
 other distributions run without a fingerprint reader.
@@ -125,7 +134,7 @@ requires trust in its publisher. Skip the first command for a source build.
 ```bash
 zstd -dc libfprint-a921-*-x86_64-linux.nix-export.zst | sudo nix-store --import
 tar -xzf libfprint-a921-*-source.tar.gz
-cd libfprint-a921-1.94.9.1
+cd libfprint-a921-1.94.9.2
 nix build .#fprintd
 ```
 
@@ -177,8 +186,14 @@ run the following commands at the project root.
 meson setup _build/a921 -Ddrivers=fpc_a921 -Ddoc=false -Dintrospection=false -Dinstalled-tests=false
 meson compile -C _build/a921
 meson test -C _build/a921 --suite unit-tests
-./check-a921.sh --verify
+./check-a921.sh --compare
 ```
+
+With `--compare`, enroll one finger in ten touches. Lift it fully and wait
+for each prompt. Use a different finger for `OTHER` and the original finger
+for `ENROLLED`. Three checks per finger should give
+`Enrolled accepted 3/3, other rejected 3/3`. A quality retry counts toward
+neither total. This small check cannot estimate false acceptance rates.
 
 Run the script without sudo. It can request temporary USB access with
 `sudo setfacl` from the `acl` package. Opening the reader performs a USB

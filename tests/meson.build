@@ -269,7 +269,7 @@ if 'virtual_image' in drivers
     ]
 endif
 
-unit_tests_deps = { 'fpi-assembling' : [cairo_dep] }
+unit_tests_deps = { 'fpi-assembling' : [cairo_dep], 'a921-match' : [cairo_dep] }
 
 foreach test_name: unit_tests
     if unit_tests_deps.has_key(test_name)

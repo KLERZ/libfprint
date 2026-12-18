@@ -6,8 +6,8 @@ if (( EUID == 0 )); then
     echo "Run without sudo. Only setfacl may need permission." >&2
     exit 2
 fi
-if (( $# > 1 )) || [[ $# == 1 && $1 != --open && $1 != --verify ]]; then
-    echo "Usage: $0 [--open|--verify]" >&2
+if (( $# > 1 )) || [[ $# == 1 && $1 != --open && $1 != --verify && $1 != --compare ]]; then
+    echo "Usage: $0 [--open|--verify|--compare]" >&2
     exit 2
 fi
 program="$PWD/_build/a921/examples/a921-check"

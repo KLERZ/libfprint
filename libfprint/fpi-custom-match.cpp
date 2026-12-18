@@ -100,39 +100,41 @@ fpi_custom_match(const FpiCustomFeatures *features1,
 
     try
     {
-        /* KNN matching with k=2 for ratio test */
-        std::vector<std::vector<cv::DMatch>> knn_matches;
+        /* Require descriptor matches to pass Lowe's ratio test in both directions. */
+        std::vector<std::vector<cv::DMatch>> forward_matches;
+        std::vector<std::vector<cv::DMatch>> reverse_matches;
         auto matcher = cv::BFMatcher::create(cv::NORM_L2);
         matcher->knnMatch(features1->descriptors,
                           features2->descriptors,
-                          knn_matches, 2);
+                          forward_matches, 2);
+        matcher->knnMatch(features2->descriptors,
+                          features1->descriptors,
+                          reverse_matches, 2);
+
+        std::vector<int> reverse_best(features2->descriptors.rows, -1);
+        for (const auto &match : reverse_matches)
+        {
+            if (match.size() >= 2 &&
+                match[0].distance < DISTANCE_RATIO * match[1].distance)
+                reverse_best[match[0].queryIdx] = match[0].trainIdx;
+        }
         
         /* Apply Lowe's ratio test */
         std::vector<std::pair<cv::Point2f, cv::Point2f>> good_matches;
-        std::vector<std::pair<int, int>> used_indices;
-        good_matches.reserve(knn_matches.size());
-        used_indices.reserve(knn_matches.size());
+        good_matches.reserve(forward_matches.size());
 
-        for (const auto &match : knn_matches)
+        for (const auto &match : forward_matches)
         {
             if (match.size() < 2)
                 continue;
 
-            if (match[0].distance < DISTANCE_RATIO * match[1].distance)
+            if (match[0].distance < DISTANCE_RATIO * match[1].distance &&
+                reverse_best[match[0].trainIdx] == match[0].queryIdx)
             {
                 auto pt1 = features1->keypoints[match[0].queryIdx].pt;
                 auto pt2 = features2->keypoints[match[0].trainIdx].pt;
 
                 bool is_duplicate = false;
-                for (const auto &existing : used_indices)
-                {
-                    if (existing.first == match[0].queryIdx ||
-                        existing.second == match[0].trainIdx)
-                    {
-                        is_duplicate = true;
-                        break;
-                    }
-                }
                 for (const auto &existing : good_matches)
                 {
                     if (cv::norm(existing.first - pt1) < 1.5f ||
@@ -144,10 +146,7 @@ fpi_custom_match(const FpiCustomFeatures *features1,
                 }
 
                 if (!is_duplicate)
-                {
                     good_matches.emplace_back(pt1, pt2);
-                    used_indices.emplace_back(match[0].queryIdx, match[0].trainIdx);
-                }
             }
         }
         

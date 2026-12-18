@@ -12,7 +12,7 @@ packages** on `master`.
 
 Each target uses x86_64 Linux. The build jobs run without a USB device.
 They exercise the libfprint unit suite, including a round trip through the
-OpenCV matcher with synthetic data. The container jobs then install their
+OpenCV matcher, a repeated texture and crops from two other readers. The container jobs then install their
 packages inside the disposable build environment and check which library
 the distribution's `fprintd` resolves. These checks do not test enrollment
 on physical hardware.
