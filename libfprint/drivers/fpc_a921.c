@@ -66,6 +66,7 @@
 /* --- Тайм-ауты (мс) --- */
 #define USB_TIMEOUT_MS        5000 /* Тайм-аут для Control команд */
 #define FINGER_TIMEOUT_MS     0    /* Время ожидания пальца (0 = без лимита) */
+#define FINGER_UP_TIMEOUT_MS  1000 /* Не ждать снятия пальца бесконечно */
 #define IMAGE_TIMEOUT_MS      5000 /* Тайм-аут получения пакета изображения */
 #define TLS_TIMEOUT_MS        5000 /* Тайм-аут обмена TLS данными */
 #define TLS_KEY_SETTLE_MS     100  /* Время на распаковку ключа устройством */
@@ -334,9 +335,16 @@ fpc_handle_finger_event(FpiDeviceFpcA921 *self, guint32 event_id)
 static gboolean
 fpc_is_cancelled_error(FpiDeviceFpcA921 *self, const GError *error)
 {
-  return self->cancelling ||
-         (error != NULL &&
-          g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
+  /* A USB completion may run before libfprint's idle cancel handler. */
+  if (self->cancelling)
+    return TRUE;
+
+  if (fpi_device_get_current_action(FP_DEVICE(self)) != FPI_DEVICE_ACTION_NONE &&
+      fpi_device_action_is_cancelled(FP_DEVICE(self)))
+    return TRUE;
+
+  return g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+         g_error_matches(error, G_USB_DEVICE_ERROR, G_USB_DEVICE_ERROR_CANCELLED);
 }
 
 /* Поворот изображения на 90° против часовой стрелки: (64x176) -> (176x64) */
@@ -492,10 +500,24 @@ out:
 /* ============== Обработка ошибок и отмены ============== */
 
 static void
+fpc_wipe_sensitive(FpiDeviceFpcA921 *self)
+{
+  if (self->enroll_samples)
+    g_ptr_array_set_size(self->enroll_samples, 0);
+
+  OPENSSL_cleanse(self->image_buffer, sizeof(self->image_buffer));
+  OPENSSL_cleanse(self->last_sample, sizeof(self->last_sample));
+  OPENSSL_cleanse(self->tls_read_buf, sizeof(self->tls_read_buf));
+  self->image_buffer_len = 0;
+  self->has_last_sample = FALSE;
+}
+
+static void
 fpc_operation_done(FpiDeviceFpcA921 *self)
 {
   if (self->current_op != FPC_OP_NONE && self->current_op != FPC_OP_OPEN)
     fpi_device_report_finger_status(FP_DEVICE(self), FP_FINGER_STATUS_NONE);
+  fpc_wipe_sensitive(self);
   self->current_op = FPC_OP_NONE;
   fpc_set_state(self, FPC_STATE_NONE);
 }
@@ -543,6 +565,7 @@ fpc_complete_with_error(FpiDeviceFpcA921 *self, GError *error)
     case FPC_OP_CAPTURE:
       fpi_device_capture_complete(device, NULL, error);
       break;
+    case FPC_OP_NONE:
     default:
       g_error_free(error);
       break;
@@ -1117,7 +1140,10 @@ fpc_wait_finger_cb(FpiUsbTransfer *transfer, FpDevice *device,
     if (g_error_matches(error, G_USB_DEVICE_ERROR, G_USB_DEVICE_ERROR_TIMED_OUT))
     {
       g_error_free(error);
-      fpc_ssm_run_state(self);
+      if (self->state == FPC_STATE_CAPTURE_WAIT_FINGER_UP)
+        fpc_ssm_next_state(self);
+      else
+        fpc_ssm_run_state(self);
       return;
     }
 
@@ -1327,6 +1353,10 @@ fpc_ssm_next_state(FpiDeviceFpcA921 *self)
     case FPC_STATE_CAPTURE_PROCESS:
       next = FPC_STATE_NONE;
       break;
+    case FPC_STATE_NONE:
+    case FPC_STATE_TLS_SEND_CHUNKS:
+    case FPC_STATE_TLS_RECV_DATA:
+    case FPC_STATE_ABORTING:
     default:
       next = FPC_STATE_NONE;
       break;
@@ -1506,7 +1536,15 @@ fpc_ssm_run_state(FpiDeviceFpcA921 *self)
       break;
 
     case FPC_STATE_CAPTURE_WAIT_FINGER_UP:
-      fpc_ssm_next_state(self);
+      /* После кадра палец обычно ещё лежит на сенсоре. Если сразу
+       * вооружить сканер снова, следующий кадр будет снят с того же
+       * касания и будет отброшен как слишком похожий на предыдущий.
+       * GNOME показывает это как повторный запрос «Samples are too similar». */
+      if (self->finger_on_sensor)
+        fpc_recv_bulk(self, USB_BULK_BUF_SIZE, FINGER_UP_TIMEOUT_MS,
+                      fpc_wait_finger_cb);
+      else
+        fpc_ssm_next_state(self);
       break;
 
     case FPC_STATE_CAPTURE_GET_IMAGE:
@@ -1546,7 +1584,7 @@ fpc_start_operation(FpiDeviceFpcA921 *self, FpcOperation op)
   self->current_op = op;
   self->cancelling = FALSE;
   self->finger_on_sensor = FALSE;
-  self->has_last_sample = FALSE;
+  fpc_wipe_sensitive(self);
 
   if (self->tls_ready)
     fpc_set_state(self, FPC_STATE_CAPTURE_ARM);
@@ -1880,6 +1918,8 @@ fpc_process_captured_image(FpiDeviceFpcA921 *self)
       }
       break;
 
+    case FPC_OP_NONE:
+    case FPC_OP_OPEN:
     default:
       fpc_warn(self, "Unexpected operation in CAPTURE_PROCESS");
       break;
@@ -1933,7 +1973,8 @@ fpc_close_sleep_cb(FpiUsbTransfer *transfer, FpDevice *device,
     g_error_free(error);
 
   fpc_tls_cleanup(self);
-  self->image_buffer_len = 0;
+  fpc_wipe_sensitive(self);
+  OPENSSL_cleanse(self->psk, sizeof(self->psk));
 
   if (self->enroll_samples)
   {
@@ -2027,6 +2068,8 @@ fpc_suspend_sleep_cb(FpiUsbTransfer *transfer, FpDevice *device,
 
   self->cancelling = FALSE;
   fpc_tls_cleanup(self);
+  fpc_wipe_sensitive(self);
+  OPENSSL_cleanse(self->psk, sizeof(self->psk));
   fpi_device_suspend_complete(device, suspend_error);
 }
 
@@ -2055,6 +2098,8 @@ fpc_dev_resume(FpDevice *device)
 
   fpc_dbg(self, "Resuming device");
   fpc_tls_cleanup(self);
+  fpc_wipe_sensitive(self);
+  OPENSSL_cleanse(self->psk, sizeof(self->psk));
   fpi_device_resume_complete(device, NULL);
 }
 
@@ -2096,6 +2141,7 @@ fpi_device_fpc_a921_finalize(GObject *object)
 
   fpc_tls_cleanup(self);
   g_clear_pointer(&self->tls_send_buf, g_free);
+  fpc_wipe_sensitive(self);
   OPENSSL_cleanse(self->psk, sizeof(self->psk));
 
   if (self->enroll_samples)

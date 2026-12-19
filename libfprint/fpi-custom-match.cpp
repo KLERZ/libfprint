@@ -35,6 +35,96 @@ struct _FpiCustomFeatures
     _FpiCustomFeatures& operator=(const _FpiCustomFeatures&) = delete;
 };
 
+static void
+secure_wipe(void *ptr, gsize len)
+{
+    volatile guint8 *bytes = static_cast<volatile guint8 *>(ptr);
+
+    while (len-- > 0)
+        *bytes++ = 0;
+}
+
+static std::vector<std::pair<int, int>>
+filter_match_candidates(const FpiCustomFeatures *features1,
+                        const FpiCustomFeatures *features2,
+                        const std::vector<std::pair<int, int>> &candidates)
+{
+    std::vector<std::pair<int, int>> matches;
+    matches.reserve(candidates.size());
+
+    for (const auto &candidate : candidates)
+    {
+        bool is_duplicate = false;
+
+        for (const auto &existing : matches)
+        {
+            if (existing.first == candidate.first ||
+                existing.second == candidate.second)
+            {
+                is_duplicate = true;
+                break;
+            }
+        }
+
+        for (const auto &existing : matches)
+        {
+            const auto &pt1 = features1->keypoints[candidate.first].pt;
+            const auto &pt2 = features2->keypoints[candidate.second].pt;
+            const auto &existing1 = features1->keypoints[existing.first].pt;
+            const auto &existing2 = features2->keypoints[existing.second].pt;
+
+            if (cv::norm(existing1 - pt1) < 1.5f ||
+                cv::norm(existing2 - pt2) < 1.5f)
+            {
+                is_duplicate = true;
+                break;
+            }
+        }
+
+        if (!is_duplicate)
+            matches.push_back(candidate);
+    }
+
+    return matches;
+}
+
+static int
+score_matches(const FpiCustomFeatures *features1,
+              const FpiCustomFeatures *features2,
+              const std::vector<std::pair<int, int>> &matches)
+{
+    if (matches.size() < 3)
+        return 0;
+
+    std::vector<cv::Point2f> points1;
+    std::vector<cv::Point2f> points2;
+    points1.reserve(matches.size());
+    points2.reserve(matches.size());
+
+    for (const auto &match : matches)
+    {
+        points1.push_back(features1->keypoints[match.first].pt);
+        points2.push_back(features2->keypoints[match.second].pt);
+    }
+
+    cv::Mat inliers;
+    cv::Mat transform = cv::estimateAffinePartial2D(
+        points1, points2, inliers, cv::RANSAC,
+        RANSAC_THRESHOLD, RANSAC_MAX_ITERS, RANSAC_CONFIDENCE
+    );
+
+    if (transform.empty() || inliers.empty())
+        return 0;
+
+    double a = transform.at<double>(0, 0);
+    double b = transform.at<double>(1, 0);
+    double scale = std::hypot(a, b);
+    if (!std::isfinite(scale) || scale < 0.88 || scale > 1.12)
+        return 0;
+
+    return cv::countNonZero(inliers);
+}
+
 extern "C" {
 
 FpiCustomFeatures *
@@ -100,7 +190,7 @@ fpi_custom_match(const FpiCustomFeatures *features1,
 
     try
     {
-        /* Require descriptor matches to pass Lowe's ratio test in both directions. */
+        /* KNN matching with k=2 for ratio test */
         std::vector<std::vector<cv::DMatch>> forward_matches;
         std::vector<std::vector<cv::DMatch>> reverse_matches;
         auto matcher = cv::BFMatcher::create(cv::NORM_L2);
@@ -118,68 +208,37 @@ fpi_custom_match(const FpiCustomFeatures *features1,
                 match[0].distance < DISTANCE_RATIO * match[1].distance)
                 reverse_best[match[0].queryIdx] = match[0].trainIdx;
         }
-        
-        /* Apply Lowe's ratio test */
-        std::vector<std::pair<cv::Point2f, cv::Point2f>> good_matches;
-        good_matches.reserve(forward_matches.size());
+
+        std::vector<std::pair<int, int>> forward_candidates;
+        std::vector<std::pair<int, int>> reciprocal_candidates;
+        forward_candidates.reserve(forward_matches.size());
+        reciprocal_candidates.reserve(forward_matches.size());
 
         for (const auto &match : forward_matches)
         {
-            if (match.size() < 2)
+            if (match.size() < 2 ||
+                match[0].distance >= DISTANCE_RATIO * match[1].distance)
                 continue;
 
-            if (match[0].distance < DISTANCE_RATIO * match[1].distance &&
-                reverse_best[match[0].trainIdx] == match[0].queryIdx)
-            {
-                auto pt1 = features1->keypoints[match[0].queryIdx].pt;
-                auto pt2 = features2->keypoints[match[0].trainIdx].pt;
-
-                bool is_duplicate = false;
-                for (const auto &existing : good_matches)
-                {
-                    if (cv::norm(existing.first - pt1) < 1.5f ||
-                        cv::norm(existing.second - pt2) < 1.5f)
-                    {
-                        is_duplicate = true;
-                        break;
-                    }
-                }
-
-                if (!is_duplicate)
-                    good_matches.emplace_back(pt1, pt2);
-            }
-        }
-        
-        if (good_matches.size() < 3)
-            return 0;
-
-        std::vector<cv::Point2f> points1;
-        std::vector<cv::Point2f> points2;
-        points1.reserve(good_matches.size());
-        points2.reserve(good_matches.size());
-
-        for (const auto &match : good_matches)
-        {
-            points1.push_back(match.first);
-            points2.push_back(match.second);
+            std::pair<int, int> candidate(match[0].queryIdx,
+                                          match[0].trainIdx);
+            forward_candidates.push_back(candidate);
+            if (reverse_best[match[0].trainIdx] == match[0].queryIdx)
+                reciprocal_candidates.push_back(candidate);
         }
 
-        cv::Mat inliers;
-        cv::Mat transform = cv::estimateAffinePartial2D(
-            points1, points2, inliers, cv::RANSAC,
-            RANSAC_THRESHOLD, RANSAC_MAX_ITERS, RANSAC_CONFIDENCE
+        auto forward = filter_match_candidates(
+            features1, features2, forward_candidates
+        );
+        auto reciprocal = filter_match_candidates(
+            features1, features2, reciprocal_candidates
         );
 
-        if (transform.empty() || inliers.empty())
+        int reciprocal_score = score_matches(features1, features2, reciprocal);
+        if (reciprocal_score < FPI_CUSTOM_RECIPROCAL_MIN_INLIERS)
             return 0;
 
-        double a = transform.at<double>(0, 0);
-        double b = transform.at<double>(1, 0);
-        double scale = std::hypot(a, b);
-        if (!std::isfinite(scale) || scale < 0.88 || scale > 1.12)
-            return 0;
-
-        return cv::countNonZero(inliers);
+        return score_matches(features1, features2, forward);
     }
     catch (const std::exception& e)
     {
@@ -359,18 +418,18 @@ fpi_custom_features_deserialize(GBytes *data)
         features->keypoints.reserve(num_kp);
         for (guint32 i = 0; i < num_kp; i++)
         {
-            float data[7];
-            memcpy(data, ptr, sizeof(data));
-            ptr += sizeof(data);
+            float values[7];
+            memcpy(values, ptr, sizeof(values));
+            ptr += sizeof(values);
             
             cv::KeyPoint kp;
-            kp.pt.x = data[0];
-            kp.pt.y = data[1];
-            kp.size = data[2];
-            kp.angle = data[3];
-            kp.response = data[4];
-            kp.octave = static_cast<int>(data[5]);
-            kp.class_id = static_cast<int>(data[6]);
+            kp.pt.x = values[0];
+            kp.pt.y = values[1];
+            kp.size = values[2];
+            kp.angle = values[3];
+            kp.response = values[4];
+            kp.octave = static_cast<int>(values[5]);
+            kp.class_id = static_cast<int>(values[6]);
             
             features->keypoints.push_back(kp);
         }
@@ -419,8 +478,31 @@ fpi_custom_features_get_count(const FpiCustomFeatures *features)
 void
 fpi_custom_features_free(FpiCustomFeatures *features)
 {
+    if (!features)
+        return;
+
+    if (!features->descriptors.empty())
+    {
+        if (features->descriptors.isContinuous())
+        {
+            secure_wipe(features->descriptors.data,
+                        features->descriptors.total() *
+                        features->descriptors.elemSize());
+        }
+        else
+        {
+            for (int i = 0; i < features->descriptors.rows; i++)
+                secure_wipe(features->descriptors.ptr(i),
+                            features->descriptors.cols *
+                            features->descriptors.elemSize());
+        }
+    }
+
+    if (!features->keypoints.empty())
+        secure_wipe(features->keypoints.data(),
+                    features->keypoints.size() * sizeof(cv::KeyPoint));
+
     delete features;
 }
 
 } /* extern "C" */
-

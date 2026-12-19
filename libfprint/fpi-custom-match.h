@@ -17,7 +17,9 @@ typedef struct _FpiCustomFeatures FpiCustomFeatures;
 
 /* Configuration */
 #define FPI_CUSTOM_MIN_FEATURES     10
-#define FPI_CUSTOM_MATCH_THRESHOLD  12
+#define FPI_CUSTOM_MATCH_THRESHOLD  10
+/* Reject ambiguous matches even when the main score is high. */
+#define FPI_CUSTOM_RECIPROCAL_MIN_INLIERS 6
 
 /**
  * fpi_custom_extract_features:
@@ -86,4 +88,3 @@ void fpi_custom_features_free(FpiCustomFeatures *features);
 G_END_DECLS
 
 #endif /* FPI_CUSTOM_MATCH_H */
-

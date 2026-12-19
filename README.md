@@ -14,9 +14,10 @@ an in-memory verification tool and a [matcher test](tests/test-a921-match.c).
 The driver checks session ID generation and omits session IDs and outgoing
 USB payloads from its debug messages.
 
-A921 now requires a feature to be the best match in both directions.
-The template format remains compatible. The in-memory check below lets you
-compare two fingers before updating your system.
+A921 accepts a match when the score reaches 10 and at least 6 mutually
+matched features survive geometric verification. The template format remains
+compatible. The in-memory check below lets you compare two fingers before
+updating your system.
 
 ## Check your reader
 
@@ -34,10 +35,9 @@ is part of `usbutils`. Other IDs and firmware revisions have not been tested her
 | Software | libfprint 1.94.9, OpenCV 5.1.0, OpenSSL 4.1.1, fprintd 1.94.5 |
 | Observed | TLS, ten enrollment scans, a matching scan and a rejected scan |
 
-With reciprocal matching and a threshold of 12, one in-memory run accepted
-all three touches by the enrolled finger (22, 54, 19) and rejected all
-three touches by a different finger (0, 2, 0). This run used one reader
-and two fingers. It does not establish a false acceptance rate.
+In one in-memory run, the check accepted all three touches by the enrolled
+finger and rejected all three touches by a different finger. This run used
+one reader and two fingers. It does not establish a false acceptance rate.
 
 Only Arch Linux has been tested on this reader. The package checks for
 other distributions run without a fingerprint reader.
@@ -134,7 +134,7 @@ requires trust in its publisher. Skip the first command for a source build.
 ```bash
 zstd -dc libfprint-a921-*-x86_64-linux.nix-export.zst | sudo nix-store --import
 tar -xzf libfprint-a921-*-source.tar.gz
-cd libfprint-a921-1.94.9.2
+cd libfprint-a921-1.94.9.3
 nix build .#fprintd
 ```
 
@@ -199,7 +199,9 @@ Run the script without sudo. It can request temporary USB access with
 `sudo setfacl` from the `acl` package. Opening the reader performs a USB
 reset and sends a session key. Use `--open` for TLS alone. With `--verify`,
 touch ten times with one finger, then once more after `Enroll OK`.
-The expected final messages are `Verify MATCH` and `CLOSE OK`.
+The expected final messages are `Verify MATCH` and `CLOSE OK`. Use `--cancel`
+to start and cancel verification twice without touching the reader; it
+should report two cancellations and `CLOSE OK`.
 
 ## Packaging and support
 

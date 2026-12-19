@@ -49,7 +49,8 @@ test_match (void)
 }
 
 /* A repeated enrollment texture has two identical candidates for every
- * descriptor. A forward-only ratio test can still match the whole image. */
+ * descriptor. A forward-only test can still match the whole image, while
+ * the reciprocal inlier check rejects the ambiguous pairs. */
 static void
 test_ambiguous (void)
 {

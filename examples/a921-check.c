@@ -95,6 +95,37 @@ verify_in_memory (FpDevice *device, GCancellable *cancel, gboolean compare, GErr
   return match;
 }
 
+/* Keep the reader untouched. Cancelling twice exercises reuse of the
+ * same open device. The placeholder print is never compared or saved. */
+static gboolean
+check_verify_cancel (FpDevice *device, GCancellable *cancel, GError **error)
+{
+  g_autoptr(FpPrint) print = g_object_ref_sink (fp_print_new (device));
+
+  for (guint round = 1; round <= 2; round++)
+    {
+      gboolean match = FALSE;
+      gint64 started = g_get_monotonic_time ();
+      guint timer = g_timeout_add (500, cancel_check, cancel);
+      gboolean completed = fp_device_verify_sync (device, print, cancel, NULL, NULL,
+                                                   &match, NULL, error);
+      g_source_remove (timer);
+      if (completed)
+        {
+          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                               "Verification finished before cancellation");
+          return FALSE;
+        }
+      if (!g_error_matches (*error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return FALSE;
+      g_print ("Verify %u cancelled in %" G_GINT64_FORMAT " ms (including 500 ms wait)\n",
+               round, (g_get_monotonic_time () - started) / 1000);
+      g_clear_error (error);
+      g_cancellable_reset (cancel);
+    }
+  return TRUE;
+}
+
 int
 main (int argc, char **argv)
 {
@@ -105,13 +136,14 @@ main (int argc, char **argv)
   const struct rlimit no_core = { 0, 0 };
   gboolean verify = argc == 2 && g_str_equal (argv[1], "--verify");
   gboolean compare = argc == 2 && g_str_equal (argv[1], "--compare");
+  gboolean cancel_test = argc == 2 && g_str_equal (argv[1], "--cancel");
   gboolean ok;
   guint interrupt, timeout;
   GPtrArray *devices;
 
-  if (argc != 1 && !verify && !compare && !(argc == 2 && g_str_equal (argv[1], "--open")))
+  if (argc != 1 && !verify && !compare && !cancel_test && !(argc == 2 && g_str_equal (argv[1], "--open")))
     {
-      g_printerr ("Usage: %s [--open|--verify|--compare]\n", argv[0]);
+      g_printerr ("Usage: %s [--open|--verify|--compare|--cancel]\n", argv[0]);
       return 2;
     }
 
@@ -147,6 +179,8 @@ main (int argc, char **argv)
       g_autoptr(GError) close_error = NULL;
 
       g_print ("OPEN OK (TLS established)\n");
+      if (cancel_test)
+        ok = check_verify_cancel (device, cancel, &error);
       if (verify || compare)
         {
           timeout = g_timeout_add_seconds (180, cancel_check, cancel);

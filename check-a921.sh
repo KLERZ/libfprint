@@ -6,8 +6,8 @@ if (( EUID == 0 )); then
     echo "Run without sudo. Only setfacl may need permission." >&2
     exit 2
 fi
-if (( $# > 1 )) || [[ $# == 1 && $1 != --open && $1 != --verify && $1 != --compare ]]; then
-    echo "Usage: $0 [--open|--verify|--compare]" >&2
+if (( $# > 1 )) || [[ $# == 1 && $1 != --open && $1 != --verify && $1 != --compare && $1 != --cancel ]]; then
+    echo "Usage: $0 [--open|--verify|--compare|--cancel]" >&2
     exit 2
 fi
 program="$PWD/_build/a921/examples/a921-check"
@@ -50,4 +50,8 @@ if (( $# )); then
     fi
 fi
 
-LD_LIBRARY_PATH="$PWD/_build/a921/libfprint" "$program" "$@"
+runner=()
+if [[ ${1:-} == --cancel ]]; then
+    runner=(timeout --kill-after=3s 45s)
+fi
+LD_LIBRARY_PATH="${A921_TEST_LIBDIR:-$PWD/_build/a921/libfprint}" "${runner[@]}" "$program" "$@"
