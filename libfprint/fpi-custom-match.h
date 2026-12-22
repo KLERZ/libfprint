@@ -1,7 +1,7 @@
 /* fpi-custom-match.h
- * 
+ *
  * Custom fingerprint matching using SIFT + geometric verification
- * 
+ *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
@@ -12,10 +12,8 @@
 
 G_BEGIN_DECLS
 
-/* Opaque structure for features */
 typedef struct _FpiCustomFeatures FpiCustomFeatures;
 
-/* Configuration */
 #define FPI_CUSTOM_MIN_FEATURES     10
 #define FPI_CUSTOM_MATCH_THRESHOLD  10
 /* Reject ambiguous matches even when the main score is high. */

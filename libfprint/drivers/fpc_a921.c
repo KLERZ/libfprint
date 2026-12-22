@@ -1,4 +1,4 @@
-/* fpc_a921.c - Драйвер сканера отпечатков пальцев FPC1260 (10a5:a921) для libfprint
+/* FPC1260 fingerprint sensor (10a5:a921)
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
@@ -20,25 +20,26 @@
 #include <openssl/crypto.h>
 #include <string.h>
 
-/* ============== Константы ============== */
 #define FPC_VID 0x10A5
 #define FPC_PID 0xA921
 #define SENSOR_DPI 508.0
 
-/* --- Типы событий (Bulk Events: 12-байтный заголовок <III) --- */
-#define EVT_HELLO             0x01 /* Приветствие при подключении */
-#define EVT_INIT_RESULT       0x02 /* Результат инициализации (38 байт) */
-#define EVT_ARM_RESULT        0x03 /* Результат команды ARM */
-#define EVT_DEAD_PIXEL_REPORT 0x04 /* Отчет о битых пикселях */
-#define EVT_TLS               0x05 /* Запись TLS (Handshake / Keepalive / AppData) */
-#define EVT_FINGER_DWN        0x06 /* Палец обнаружен на сенсоре */
-#define EVT_FINGER_UP         0x07 /* Палец убран с сенсора */
-#define EVT_IMG               0x08 /* Изображение готово (внутри TLS-туннеля) */
-#define EVT_USB_LOGS          0x09 /* Отладочные логи */
-#define EVT_TLS_KEY           0x0A /* Ключ TLS */
-#define EVT_REFRESH_SENSOR    0x20 /* Состояние сенсора обновлено */
+/* Bulk events start with three little-endian 32-bit fields:
+ * event ID, total length and status.
+ */
+#define EVT_HELLO             0x01
+#define EVT_INIT_RESULT       0x02
+#define EVT_ARM_RESULT        0x03
+#define EVT_DEAD_PIXEL_REPORT 0x04
+#define EVT_TLS               0x05
+#define EVT_FINGER_DWN        0x06
+#define EVT_FINGER_UP         0x07
+#define EVT_IMG               0x08
+#define EVT_USB_LOGS          0x09
+#define EVT_TLS_KEY           0x0A
+#define EVT_REFRESH_SENSOR    0x20
 
-/* --- Команды управления (Vendor Control OUT) --- */
+/* USB vendor control requests. */
 #define CMD_INIT              0x01 /* v=0x01, payload=session_id (4 байта) */
 #define CMD_ARM               0x02 /* v=0x01, payload=session_id (4 байта) */
 #define CMD_ABORT             0x03 /* v=0x01, прерывание текущей операции */
@@ -59,7 +60,7 @@
 #define CMD_FLUSH_KEYS        0x32 /* Сброс всех ключей */
 #define CMD_GET_STATE         0x50 /* Получение текущего состояния устройства */
 
-/* --- Состояния питания (для CMD_INDICATE_S_STATE) --- */
+/* Power states for CMD_INDICATE_S_STATE. */
 #define S_STATE_S0_WAKE       0x0010
 #define S_STATE_SX_SLEEP      0x0011
 
@@ -77,7 +78,6 @@
 #define USB_BULK_BUF_SIZE     4096 /* Максимальный размер пакета для Bulk чтения */
 #define TLS_CHUNK_SIZE        56   /* Макс. размер чанка для CMD_TLS_DATA */
 
-/* --- Параметры изображения --- */
 #define IMAGE_RAW_WIDTH       64   /* Ширина "сырого" кадра с сенсора */
 #define IMAGE_RAW_HEIGHT      176  /* Высота "сырого" кадра */
 #define IMAGE_WIDTH           176  /* Ширина после поворота на 90° CCW */
@@ -85,10 +85,8 @@
 #define EXPECTED_IMAGE_SIZE   (IMAGE_HEADER_SIZE + (IMAGE_RAW_WIDTH * IMAGE_RAW_HEIGHT))
 #define MAX_IMAGE_BUF_SIZE    (EXPECTED_IMAGE_SIZE + 4096)
 
-/* --- USB Endpoint --- */
 #define EP_IN                 0x81 /* Входная конечная точка Bulk IN */
 
-/* --- Лимиты и регистрация --- */
 #define MAX_HANDSHAKE_ITERATIONS 16
 #define MAX_IMAGE_PACKETS        100
 #define ENROLL_STAGES            10
@@ -113,37 +111,31 @@ static const gchar PSK_IDENTITY[] = "Disum PSK";
 #define TLS_CIPHER_LIST \
   "PSK-AES128-GCM-SHA256:PSK-AES256-GCM-SHA384:PSK-AES128-CBC-SHA256:@SECLEVEL=0"
 
-/* ============== Машина состояний (State Machine) ============== */
 typedef enum {
   FPC_STATE_NONE = 0,
 
-  /* --- Инициализация устройства --- */
-  FPC_STATE_INIT_SEND_SESSION,  /* CMD_INIT: отправка 4-байтного ID сессии */
-  FPC_STATE_INIT_RECV_SESSION,  /* Чтение и проверка EVT_INIT_RESULT */
-  FPC_STATE_INIT_INDICATE_S0,   /* CMD_INDICATE_S_STATE (0x10 - S0 Wake) */
-  FPC_STATE_INIT_CLEAR_IMAGE,   /* CMD_CLR_IMG: сброс старого буфера */
-  FPC_STATE_INIT_SET_TLS_KEY,   /* Генерация PSK, запечатывание и CMD_SET_TLS_KEY */
+  FPC_STATE_INIT_SEND_SESSION,
+  FPC_STATE_INIT_RECV_SESSION,
+  FPC_STATE_INIT_INDICATE_S0,
+  FPC_STATE_INIT_CLEAR_IMAGE,
+  FPC_STATE_INIT_SET_TLS_KEY,
 
-  /* --- TLS Рукопожатие (Handshake) --- */
-  FPC_STATE_TLS_INIT_CMD,       /* Инициализация OpenSSL и отправка CMD_TLS_INIT */
-  FPC_STATE_TLS_DO_HANDSHAKE,   /* Шаг SSL_do_handshake */
-  FPC_STATE_TLS_SEND_CHUNKS,    /* Отправка исходящих записей из wbio по 56 байт */
-  FPC_STATE_TLS_RECV_DATA,      /* Чтение входящих записей EVT_TLS в rbio */
+  FPC_STATE_TLS_INIT_CMD,
+  FPC_STATE_TLS_DO_HANDSHAKE,
+  FPC_STATE_TLS_SEND_CHUNKS,
+  FPC_STATE_TLS_RECV_DATA,
 
-  /* --- Захват изображения --- */
-  FPC_STATE_CAPTURE_ARM,        /* CMD_ARM: перевод сенсора в ожидание пальца */
-  FPC_STATE_CAPTURE_WAIT_FINGER,/* Ожидание EVT_FINGER_DWN (с обработкой TLS keepalive) */
-  FPC_STATE_CAPTURE_WAIT_FINGER_UP, /* Ожидание EVT_FINGER_UP перед следующим этапом записи */
-  FPC_STATE_CAPTURE_GET_IMAGE,  /* CMD_GET_IMG: запрос кадра */
-  FPC_STATE_CAPTURE_RECV_IMAGE, /* Прием и расшифровка EVT_IMG через TLS */
-  FPC_STATE_CAPTURE_CLEAR_IMAGE,/* CMD_CLR_IMG: очистка буфера сенсора */
-  FPC_STATE_CAPTURE_PROCESS,    /* Проверка заголовка, поворот и матчинг */
+  FPC_STATE_CAPTURE_ARM,
+  FPC_STATE_CAPTURE_WAIT_FINGER,
+  FPC_STATE_CAPTURE_WAIT_FINGER_UP,
+  FPC_STATE_CAPTURE_GET_IMAGE,
+  FPC_STATE_CAPTURE_RECV_IMAGE,
+  FPC_STATE_CAPTURE_CLEAR_IMAGE,
+  FPC_STATE_CAPTURE_PROCESS,
 
-  /* --- Отмена операции --- */
-  FPC_STATE_ABORTING,           /* Отправка CMD_ABORT перед завершением отмены */
+  FPC_STATE_ABORTING,
 } FpcState;
 
-/* --- Текущая операция libfprint --- */
 typedef enum {
   FPC_OP_NONE = 0,
   FPC_OP_OPEN,
@@ -200,7 +192,6 @@ fpc_op_to_string(FpcOperation op)
   }
 }
 
-/* ============== Структура устройства ============== */
 #define FPI_TYPE_DEVICE_FPC_A921 (fpi_device_fpc_a921_get_type())
 G_DECLARE_FINAL_TYPE(FpiDeviceFpcA921, fpi_device_fpc_a921, FPI,
                      DEVICE_FPC_A921, FpDevice)
@@ -209,14 +200,12 @@ struct _FpiDeviceFpcA921
 {
   FpDevice parent;
 
-  /* --- Машина состояний --- */
   FpcState     state;
   FpcOperation current_op;
   gboolean     cancelling;
   gboolean     suspending;
   gboolean     finger_on_sensor;
 
-  /* --- Сессия и ключи --- */
   guint8 session_id[4];
   guint8 psk[TLS_PSK_SIZE];
 
@@ -228,7 +217,6 @@ struct _FpiDeviceFpcA921
   guint16 fw_caps;
   gchar   firmware[17];
 
-  /* --- OpenSSL TLS --- */
   SSL_CTX *ssl_ctx;
   SSL     *ssl;
   BIO     *rbio;
@@ -252,7 +240,6 @@ struct _FpiDeviceFpcA921
   /* Временный буфер для вычитывания из SSL_read */
   guint8   tls_read_buf[USB_BULK_BUF_SIZE];
 
-  /* --- Данные для многоэтапной записи (Enroll) --- */
   GPtrArray *enroll_samples;
   gint       enroll_stage;
   guint8     last_sample[IMAGE_WIDTH * IMAGE_HEIGHT];
@@ -261,7 +248,6 @@ struct _FpiDeviceFpcA921
 
 G_DEFINE_TYPE(FpiDeviceFpcA921, fpi_device_fpc_a921, FP_TYPE_DEVICE)
 
-/* ============== Прототипы функций ============== */
 static void fpc_ssm_next_state(FpiDeviceFpcA921 *self);
 static void fpc_ssm_run_state(FpiDeviceFpcA921 *self);
 static void fpc_complete_with_error(FpiDeviceFpcA921 *self, GError *error);
@@ -273,7 +259,6 @@ static void fpc_suspend_sleep_cb(FpiUsbTransfer *transfer, FpDevice *device,
                                  gpointer user_data, GError *error);
 static void fpc_dev_cancel(FpDevice *device);
 
-/* ============== Макросы логирования ============== */
 #define fpc_dbg(_self, fmt, ...) \
   fp_dbg("[%s:%s] " fmt, \
          fpc_state_to_string((_self)->state), \
@@ -297,8 +282,6 @@ static void fpc_dev_cancel(FpDevice *device);
          fpc_state_to_string((_self)->state), \
          fpc_op_to_string((_self)->current_op), \
          ##__VA_ARGS__)
-
-/* ============== Вспомогательные функции ============== */
 
 static void
 fpc_set_state(FpiDeviceFpcA921 *self, FpcState new_state)
@@ -413,7 +396,6 @@ fpc_enroll_retry(FpiDeviceFpcA921 *self, gint stage,
   fpc_ssm_run_state(self);
 }
 
-/* ============== Генерация запечатанного ключа (make_tls_key_blob) ============== */
 static gboolean
 fpc_make_tls_key_blob(const guint8 psk[TLS_PSK_SIZE],
                       guint8 out_blob[TLS_KEY_BLOB_SIZE])
@@ -497,8 +479,6 @@ out:
   return ret;
 }
 
-/* ============== Обработка ошибок и отмены ============== */
-
 static void
 fpc_wipe_sensitive(FpiDeviceFpcA921 *self)
 {
@@ -571,8 +551,6 @@ fpc_complete_with_error(FpiDeviceFpcA921 *self, GError *error)
       break;
   }
 }
-
-/* ============== OpenSSL PSK Callback & TLS ============== */
 
 static unsigned int
 psk_client_cb(SSL *ssl, const char *hint,
@@ -764,8 +742,6 @@ fpc_drain_tls_input(FpiDeviceFpcA921 *self)
   return TRUE;
 }
 
-/* ============== USB Операции ============== */
-
 static void
 fpc_send_ctrl_cmd(FpiDeviceFpcA921 *self, guint8 request,
                   guint16 value, guint16 index,
@@ -814,8 +790,6 @@ fpc_recv_bulk(FpiDeviceFpcA921 *self, gsize len, guint timeout_ms,
   fpi_usb_transfer_submit(transfer, timeout_ms, cancellable, callback, NULL);
 }
 
-/* ============== Отмена и дизарм сенсора (CMD_ABORT) ============== */
-
 static void
 fpc_abort_cmd_cb(FpiUsbTransfer *transfer, FpDevice *device,
                  gpointer user_data, GError *error)
@@ -860,8 +834,6 @@ fpc_abort_and_cancel(FpiDeviceFpcA921 *self)
   fpc_set_state(self, FPC_STATE_ABORTING);
   fpc_send_ctrl_cmd(self, CMD_ABORT, 0x0001, 0, NULL, 0, fpc_abort_cmd_cb);
 }
-
-/* ============== USB Callbacks ============== */
 
 static void
 fpc_ctrl_cmd_cb(FpiUsbTransfer *transfer, FpDevice *device,
@@ -1303,8 +1275,6 @@ fpc_recv_image_cb(FpiUsbTransfer *transfer, FpDevice *device,
   }
 }
 
-/* ============== Машина состояний ============== */
-
 static void
 fpc_ssm_next_state(FpiDeviceFpcA921 *self)
 {
@@ -1375,7 +1345,6 @@ fpc_ssm_run_state(FpiDeviceFpcA921 *self)
 
   switch (self->state)
   {
-    /* ===== 1. Инициализация сессии и ключей ===== */
     case FPC_STATE_INIT_SEND_SESSION:
       if (RAND_bytes(self->session_id, sizeof(self->session_id)) != 1)
       {
@@ -1422,7 +1391,6 @@ fpc_ssm_run_state(FpiDeviceFpcA921 *self)
       }
       break;
 
-    /* ===== 2. TLS Handshake ===== */
     case FPC_STATE_TLS_INIT_CMD:
       if (!fpc_tls_init(self, &error))
       {
@@ -1519,7 +1487,6 @@ fpc_ssm_run_state(FpiDeviceFpcA921 *self)
                     fpc_tls_recv_cb);
       break;
 
-    /* ===== 3. Захват изображения ===== */
     case FPC_STATE_CAPTURE_ARM:
       fpc_dbg(self, "Arming sensor");
       self->tls_evt_remaining = 0;
@@ -1536,10 +1503,9 @@ fpc_ssm_run_state(FpiDeviceFpcA921 *self)
       break;
 
     case FPC_STATE_CAPTURE_WAIT_FINGER_UP:
-      /* После кадра палец обычно ещё лежит на сенсоре. Если сразу
-       * вооружить сканер снова, следующий кадр будет снят с того же
-       * касания и будет отброшен как слишком похожий на предыдущий.
-       * GNOME показывает это как повторный запрос «Samples are too similar». */
+      /* Re-arming while the finger is still down can capture the same touch
+       * twice and cause enrollment to reject the second sample.
+       */
       if (self->finger_on_sensor)
         fpc_recv_bulk(self, USB_BULK_BUF_SIZE, FINGER_UP_TIMEOUT_MS,
                       fpc_wait_finger_cb);
@@ -1575,8 +1541,6 @@ fpc_ssm_run_state(FpiDeviceFpcA921 *self)
       break;
   }
 }
-
-/* ============== Обработка изображения и сопоставление ============== */
 
 static void
 fpc_start_operation(FpiDeviceFpcA921 *self, FpcOperation op)
@@ -1926,8 +1890,6 @@ fpc_process_captured_image(FpiDeviceFpcA921 *self)
   }
 }
 
-/* ============== Операции устройства (API libfprint) ============== */
-
 static void
 fpc_dev_open(FpDevice *device)
 {
@@ -2117,16 +2079,11 @@ fpc_dev_cancel(FpDevice *device)
 
   self->cancelling = TRUE;
 
-  /*
-   * Отменяем GCancellable, если он еще не отменен. Активный USB-колбэк
-   * перехватит G_IO_ERROR_CANCELLED и вызовет fpc_abort_and_cancel().
-   */
+  /* The active USB callback sends CMD_ABORT when cancellation completes. */
   cancellable = fpi_device_get_cancellable(device);
   if (cancellable && !g_cancellable_is_cancelled(cancellable))
     g_cancellable_cancel(cancellable);
 }
-
-/* ============== GObject Implementation ============== */
 
 static void
 fpi_device_fpc_a921_init(FpiDeviceFpcA921 *self)

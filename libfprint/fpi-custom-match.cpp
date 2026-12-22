@@ -1,7 +1,7 @@
 /* fpi-custom-match.cpp
- * 
+ *
  * Custom fingerprint matching using SIFT + geometric verification
- * 
+ *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
@@ -15,8 +15,8 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
+#include <memory>
 
-/* Matching parameters */
 static constexpr double DISTANCE_RATIO     = 0.75;
 static constexpr double RANSAC_THRESHOLD   = 3.0;
 static constexpr int    RANSAC_MAX_ITERS   = 2000;
@@ -26,11 +26,10 @@ struct _FpiCustomFeatures
 {
     std::vector<cv::KeyPoint> keypoints;
     cv::Mat                   descriptors;
-    
+
     _FpiCustomFeatures() = default;
     ~_FpiCustomFeatures() = default;
-    
-    /* Non-copyable */
+
     _FpiCustomFeatures(const _FpiCustomFeatures&) = delete;
     _FpiCustomFeatures& operator=(const _FpiCustomFeatures&) = delete;
 };
@@ -54,32 +53,18 @@ filter_match_candidates(const FpiCustomFeatures *features1,
 
     for (const auto &candidate : candidates)
     {
-        bool is_duplicate = false;
+        const auto &point1 = features1->keypoints[candidate.first].pt;
+        const auto &point2 = features2->keypoints[candidate.second].pt;
 
-        for (const auto &existing : matches)
-        {
-            if (existing.first == candidate.first ||
-                existing.second == candidate.second)
-            {
-                is_duplicate = true;
-                break;
-            }
-        }
+        // SIFT can emit several orientations for the same location.
+        const bool is_duplicate = std::any_of(matches.begin(), matches.end(),
+            [&](const auto &existing) {
+                if (existing.first == candidate.first || existing.second == candidate.second)
+                    return true;
 
-        for (const auto &existing : matches)
-        {
-            const auto &pt1 = features1->keypoints[candidate.first].pt;
-            const auto &pt2 = features2->keypoints[candidate.second].pt;
-            const auto &existing1 = features1->keypoints[existing.first].pt;
-            const auto &existing2 = features2->keypoints[existing.second].pt;
-
-            if (cv::norm(existing1 - pt1) < 1.5f ||
-                cv::norm(existing2 - pt2) < 1.5f)
-            {
-                is_duplicate = true;
-                break;
-            }
-        }
+                return cv::norm(features1->keypoints[existing.first].pt - point1) < 1.5f ||
+                       cv::norm(features2->keypoints[existing.second].pt - point2) < 1.5f;
+            });
 
         if (!is_duplicate)
             matches.push_back(candidate);
@@ -137,21 +122,16 @@ fpi_custom_extract_features(const guint8 *image_data,
 
     try
     {
-        /* Create Mat from raw data (no copy) */
-        cv::Mat image(height, width, CV_8UC1, 
+        cv::Mat image(height, width, CV_8UC1,
                       const_cast<guint8*>(image_data));
-        
-        /* Preprocessing */
+
         cv::Mat processed;
-        
-        /* Normalize contrast */
+
         cv::normalize(image, processed, 0, 255, cv::NORM_MINMAX, CV_8U);
-        
-        /* Optional: Apply CLAHE for better contrast */
+
         auto clahe = cv::createCLAHE(2.0, cv::Size(8, 8));
         clahe->apply(processed, processed);
-        
-        /* Extract SIFT features */
+
         auto sift = cv::SIFT::create(
             0,      /* nfeatures - 0 means no limit */
             3,      /* nOctaveLayers */
@@ -159,13 +139,14 @@ fpi_custom_extract_features(const guint8 *image_data,
             10,     /* edgeThreshold */
             1.6     /* sigma */
         );
-        
-        auto *features = new FpiCustomFeatures();
-        sift->detectAndCompute(processed, cv::noArray(), 
-                               features->keypoints, 
+
+        std::unique_ptr<FpiCustomFeatures, decltype(&fpi_custom_features_free)>
+            features(new FpiCustomFeatures(), fpi_custom_features_free);
+        sift->detectAndCompute(processed, cv::noArray(),
+                               features->keypoints,
                                features->descriptors);
-        
-        return features;
+
+        return features.release();
     }
     catch (const std::exception& e)
     {
@@ -180,17 +161,17 @@ fpi_custom_match(const FpiCustomFeatures *features1,
 {
     if (!features1 || !features2)
         return 0;
-    
+
     if (features1->keypoints.size() < FPI_CUSTOM_MIN_FEATURES ||
         features2->keypoints.size() < FPI_CUSTOM_MIN_FEATURES)
         return 0;
-    
+
     if (features1->descriptors.empty() || features2->descriptors.empty())
         return 0;
 
     try
     {
-        /* KNN matching with k=2 for ratio test */
+        // Compare the two closest descriptors in each direction.
         std::vector<std::vector<cv::DMatch>> forward_matches;
         std::vector<std::vector<cv::DMatch>> reverse_matches;
         auto matcher = cv::BFMatcher::create(cv::NORM_L2);
@@ -252,7 +233,7 @@ fpi_custom_features_serialize(const FpiCustomFeatures *features)
 {
     if (!features)
         return nullptr;
-    
+
     try
     {
         /*
@@ -263,57 +244,60 @@ fpi_custom_features_serialize(const FpiCustomFeatures *features)
          * [4 bytes] desc_rows
          * [4 bytes] desc_cols
          * [4 bytes] desc_type
-         * [num_keypoints * 28 bytes] keypoints (7 floats each)
+         * [num_keypoints * 28 bytes] keypoints (x, y, size, angle, response, octave, class ID as floats)
          * [variable] descriptors data
          */
-        
+
         const guint32 magic = 0x46504331;  /* "FPC1" */
         const guint32 version = 1;
         guint32 num_kp = static_cast<guint32>(features->keypoints.size());
         guint32 desc_rows = static_cast<guint32>(features->descriptors.rows);
         guint32 desc_cols = static_cast<guint32>(features->descriptors.cols);
         guint32 desc_type = static_cast<guint32>(features->descriptors.type());
-        
+
         gsize kp_size = num_kp * sizeof(float) * 7;
         gsize desc_size = 0;
-        
+
         if (!features->descriptors.empty())
         {
-            desc_size = features->descriptors.total() * 
+            desc_size = features->descriptors.total() *
                         features->descriptors.elemSize();
         }
-        
+
         gsize header_size = sizeof(guint32) * 6;
         gsize total_size = header_size + kp_size + desc_size;
-        
+
         guint8 *buffer = static_cast<guint8*>(g_malloc(total_size));
         guint8 *ptr = buffer;
-        
-        /* Header */
-        memcpy(ptr, &magic, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(ptr, &version, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(ptr, &num_kp, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(ptr, &desc_rows, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(ptr, &desc_cols, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(ptr, &desc_type, sizeof(guint32)); ptr += sizeof(guint32);
-        
-        /* Keypoints */
+
+        memcpy(ptr, &magic, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(ptr, &version, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(ptr, &num_kp, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(ptr, &desc_rows, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(ptr, &desc_cols, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(ptr, &desc_type, sizeof(guint32));
+        ptr += sizeof(guint32);
+
         for (const auto &kp : features->keypoints)
         {
             float data[7] = {
-                kp.pt.x, 
-                kp.pt.y, 
-                kp.size, 
+                kp.pt.x,
+                kp.pt.y,
+                kp.size,
                 kp.angle,
-                kp.response, 
-                static_cast<float>(kp.octave), 
+                kp.response,
+                static_cast<float>(kp.octave),
                 static_cast<float>(kp.class_id)
             };
             memcpy(ptr, data, sizeof(data));
             ptr += sizeof(data);
         }
-        
-        /* Descriptors */
+
         if (desc_size > 0)
         {
             if (features->descriptors.isContinuous())
@@ -325,7 +309,7 @@ fpi_custom_features_serialize(const FpiCustomFeatures *features)
                 for (int i = 0; i < features->descriptors.rows; i++)
                 {
                     gsize row_size = static_cast<gsize>(
-                        features->descriptors.cols * 
+                        features->descriptors.cols *
                         features->descriptors.elemSize()
                     );
                     memcpy(ptr, features->descriptors.ptr(i), row_size);
@@ -333,7 +317,7 @@ fpi_custom_features_serialize(const FpiCustomFeatures *features)
                 }
             }
         }
-        
+
         return g_bytes_new_take(buffer, total_size);
     }
     catch (const std::exception& e)
@@ -348,7 +332,7 @@ fpi_custom_features_deserialize(GBytes *data)
 {
     if (!data)
         return nullptr;
-    
+
     try
     {
         gsize size;
@@ -356,36 +340,38 @@ fpi_custom_features_deserialize(GBytes *data)
             g_bytes_get_data(data, &size)
         );
         const guint8 *ptr = buffer;
-        
-        /* Minimum size check */
+
         gsize header_size = sizeof(guint32) * 6;
         if (size < header_size)
             return nullptr;
-        
-        /* Header */
+
         guint32 magic, version, num_kp, desc_rows, desc_cols, desc_type;
-        
-        memcpy(&magic, ptr, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(&version, ptr, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(&num_kp, ptr, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(&desc_rows, ptr, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(&desc_cols, ptr, sizeof(guint32)); ptr += sizeof(guint32);
-        memcpy(&desc_type, ptr, sizeof(guint32)); ptr += sizeof(guint32);
-        
-        /* Validate magic */
+
+        memcpy(&magic, ptr, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(&version, ptr, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(&num_kp, ptr, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(&desc_rows, ptr, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(&desc_cols, ptr, sizeof(guint32));
+        ptr += sizeof(guint32);
+        memcpy(&desc_type, ptr, sizeof(guint32));
+        ptr += sizeof(guint32);
+
         if (magic != 0x46504331)
         {
             g_warning("Invalid magic: 0x%08X", magic);
             return nullptr;
         }
-        
-        /* Validate version */
+
         if (version != 1)
         {
             g_warning("Unsupported version: %u", version);
             return nullptr;
         }
-        
+
         if (num_kp > 5000)
         {
             g_warning("Too many keypoints: %u", num_kp);
@@ -404,24 +390,23 @@ fpi_custom_features_deserialize(GBytes *data)
             return nullptr;
         }
 
-        /* Validate sizes */
         gsize kp_size = static_cast<gsize>(num_kp) * sizeof(float) * 7;
         if (size < header_size + kp_size)
         {
             g_warning("Buffer too small for keypoints");
             return nullptr;
         }
-        
-        auto *features = new FpiCustomFeatures();
-        
-        /* Keypoints */
+
+        std::unique_ptr<FpiCustomFeatures, decltype(&fpi_custom_features_free)>
+            features(new FpiCustomFeatures(), fpi_custom_features_free);
+
         features->keypoints.reserve(num_kp);
         for (guint32 i = 0; i < num_kp; i++)
         {
             float values[7];
             memcpy(values, ptr, sizeof(values));
             ptr += sizeof(values);
-            
+
             cv::KeyPoint kp;
             kp.pt.x = values[0];
             kp.pt.y = values[1];
@@ -430,22 +415,21 @@ fpi_custom_features_deserialize(GBytes *data)
             kp.response = values[4];
             kp.octave = static_cast<int>(values[5]);
             kp.class_id = static_cast<int>(values[6]);
-            
+
             features->keypoints.push_back(kp);
         }
-        
-        /* Descriptors */
+
         if (desc_rows > 0 && desc_cols > 0)
         {
             features->descriptors = cv::Mat(
-                static_cast<int>(desc_rows), 
-                static_cast<int>(desc_cols), 
+                static_cast<int>(desc_rows),
+                static_cast<int>(desc_cols),
                 static_cast<int>(desc_type)
             );
-            
-            gsize desc_size = features->descriptors.total() * 
+
+            gsize desc_size = features->descriptors.total() *
                               features->descriptors.elemSize();
-            
+
             if (size >= header_size + kp_size + desc_size)
             {
                 memcpy(features->descriptors.data, ptr, desc_size);
@@ -453,12 +437,11 @@ fpi_custom_features_deserialize(GBytes *data)
             else
             {
                 g_warning("Buffer too small for descriptors");
-                delete features;
                 return nullptr;
             }
         }
-        
-        return features;
+
+        return features.release();
     }
     catch (const std::exception& e)
     {
